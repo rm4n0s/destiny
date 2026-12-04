@@ -46,9 +46,21 @@ destiny.FromJson(tj TreeJson) *Tree             // rebuilds a logged tree
 (*Tree).String() string                         // the tree as a drawing; print it when a test fails
 
 // Recording
-(*Tree).Dump(w io.Writer) error                 // writes the leaves as one JSON line and FORGETS them; tags TagDumpWriteFailed, TagDumpEncodeFailed
+(*Tree).Dump(w io.Writer) error                 // writes the leaves and the tape as one JSON line and FORGETS them; tags TagDumpWriteFailed,
+                                                // TagDumpEncodeFailed, TagTapeEncodeFailed
 (*Tree).ToJson() *TreeJson                      // the same data, without forgetting
 (*Tree).LogValue() slog.Value                   // slog.LogValuer: keys Paths and Leaves, the fields of TreeJson
+
+// The tape: what the game was given, for playing a session again (section 5; since v0.3.0)
+(*Tree).Start(v any)                            // begins a take at the current tick; v = what the game starts from (level, seed)
+(*Tree).Input(v any)                            // the input of the current tick; once a tick, before the rules run
+(*Tree).Takes() []*Take                         // the takes the tree holds, as copies
+(*Tree).TakeAt(tick int) *Take                  // the take a tick belongs to, e.g. TakeAt(leaf.Tick); nil when none
+type Take struct { First, Last int }            // the first tick, and the last tick that has an input
+(*Take).ReadStart(into any) (bool, error)       // like json.Unmarshal; false when there is none; tag TagTapeDecodeFailed
+(*Take).ReadInput(tick int, into any) (bool, error)
+(*Take).Diverged(replay *Tree) *Divergence      // nil when the replay took the same routes in the same ticks
+type Divergence struct { Tick int; Missing, Extra []string }
 
 // Leaf
 type Leaf struct { Tag string; Metadata map[string]any; Tick int }
@@ -57,7 +69,7 @@ type Leaf struct { Tag string; Metadata map[string]any; Tick int }
 (*Leaf).StackFrames() []StackFrame              // root first
 
 type StackFrame struct { FuncName, StructName, PackageName string } // a Branch name has only FuncName
-type TreeJson   struct { Paths []PathJson; Leaves []LeafJson }
+type TreeJson   struct { Paths []PathJson; Leaves []LeafJson; Starts []StartJson; Inputs []InputJson }
 type PathJson   struct { Route string; StackFrames []StackFrame }
 type LeafJson   struct { Tag string; Path int; Tick int; Metadata map[string]any }
 ```
@@ -451,27 +463,115 @@ Mistakes to avoid in tests:
 
 ## 5. Recording and replaying
 
-```go
-// The game: writes its tree out every second, and at the end.
-rec, err := os.Create(name)
-...
-if err := tree.Dump(rec); err != nil { ... }
+A game that records writes its tree out every second and at the end. With the **tape** (since v0.3.0) the file also holds
+what the game was given, so a test can play the session again and stop at any tick.
 
-// A test, later: read the file and compare with a new run of the same inputs.
-recorded, err := destiny.Load(file)
+### 5.1 The game: record
+
+```go
+// What a game starts from. With it and the inputs, the same game is played again.
+type Begin struct {
+    Level string
+    Seed  uint64
+}
+
+func NewWorld(level string, fate *destiny.Tree, seed uint64) (*World, error) {
+    ...
+    fate.Start(Begin{Level: level, Seed: seed})     // a take begins: once per level, match or run
+    ...
+}
+
+func (w *World) Step(in Input) {
+    fate := w.fate.Here()
+    defer w.fate.Tick()
+    fate.Input(in)                                  // first thing in the tick, before the rules run
+    ...
+}
+
+// The page, once a second and when the game ends:
+if err := tree.Dump(file); err != nil { ... }       // leaves and tape, one line; the tree forgets both
+```
+
+- Call `Start` **where the world is made**, with **everything** the rules need to begin again: the level, the number of
+  players, the seed. What is not in it and not in the inputs cannot be restored. Never the clock, never a pointer.
+- Call `Input` **once in every tick, before anything else of the rules**, with exactly what the rules are given. Do it
+  in the frame function, so tests record too. A tick without `Input` has no input and a replay stops there.
+- The start value and the input must survive JSON: **exported fields**, plain values. An unexported field is silently
+  not recorded and the replay goes another way. A function, a channel or a NaN is refused: `Dump` returns an error with
+  the tag `TagTapeEncodeFailed` (after writing the rest), and so does the read of that take or tick.
+- Passing a slice that the game reuses is fine: the value is copied at once.
+- Record the **inputs of the rules**, not what the device reported: after the page turned keys and sticks into an
+  `Input`. Everything else the rules read must come from the start value or be derived (a seeded random source, a fixed
+  time step). Never read the clock or an unseeded random source in the rules.
+- `Start` and `Input` do nothing on a nil tree. Do not write `if fate != nil` around them.
+
+### 5.2 A test: play it again
+
+```go
+rec, err := destiny.Load(file)
 if err != nil {
     t.Fatal(err)
 }
-again, replay := newWorld(t, levelOne)
-play(t, again)
+died := rec.Find("Orc.die.Died")[0]
+take := rec.TakeAt(died.Tick)                       // the take in which the leaf grew
 
-if !slices.Equal(replay.Routes(), recorded.Routes()) {
+var begin Begin
+if ok, err := take.ReadStart(&begin); !ok || err != nil {
+    t.Fatalf("the take has no start: %v, %v", ok, err)
+}
+w, tree := newWorld(t, begin.Level, begin.Seed)     // a NEW tree: its tick 0 is take.First
+
+for tick := take.First; tick < died.Tick-60; tick++ { // to a second before the leaf
+    var in Input                                    // a NEW variable for every tick
+    if ok, err := take.ReadInput(tick, &in); !ok || err != nil {
+        t.Fatalf("tick %d has no input: %v, %v", tick, ok, err)
+    }
+    w.Step(in)
+}
+
+if d := take.Diverged(tree); d != nil {             // is this the session that was recorded?
+    t.Fatalf("the replay left the recording in tick %d: missing %v, extra %v", d.Tick, d.Missing, d.Extra)
+}
+// The world is now as it was a second before. Assert its state, or step on with other inputs.
+```
+
+- **Always check `Diverged`** after a replay, before you trust the state. Nil means: the same routes, as often, in the
+  same ticks. It compares only the ticks the replay has ended.
+- The replay runs on a **new tree** that starts with the take. The tree of the recording counts ticks over the whole
+  session, so tick `t` of the recording is step `t - take.First` of the replayed world.
+- Read each input into a **new variable**. `json.Unmarshal` leaves alone what the JSON does not mention, so a variable
+  that is used again keeps a part of the last input.
+- The whole take: `for tick := take.First; tick <= take.Last; tick++`.
+- `rec.Takes()` lists the takes of a session with several levels. Inputs before the first `Start` are a take without a
+  start value (`ReadStart` returns false).
+- A `Take` is a copy. A live tree that was just dumped holds no takes: read them from the file.
+- `Only` and `During` return trees without a tape. Call `Takes` and `TakeAt` on the tree that `Load` returned.
+
+What a tape cannot do:
+
+- It needs **deterministic rules**. Goroutines in the rules (R6) grow leaves in ticks that are not fixed: `Diverged`
+  then reports differences that are not there. Compare sorted routes for such code, as below.
+- It **ages**. After a rule changes, the same inputs play out differently, and after a function in a route is renamed
+  `Diverged` reports the first such leaf. A tape reproduces a bug in the code that recorded it. When an old tape
+  diverges after a change you meant to make, record it again; do not loosen the check.
+- There is **no state** in it. Going to a tick plays the take from its start.
+
+### 5.3 Without a tape: compare two runs
+
+```go
+recorded, err := destiny.Load(file)
+...
+again, replay := newWorld(t, levelOne)
+play(t, again)                                      // scripted inputs, or a bot
+
+got, want := replay.Routes(), recorded.Routes()
+slices.Sort(got)                                    // sorted: leaves of other goroutines have no fixed place
+slices.Sort(want)
+if !slices.Equal(got, want) {
     t.Errorf("the game took other paths than the recorded one:\n%s\nrecorded:\n%s", replay, recorded)
 }
 ```
 
-- For a replay to take the same paths the game must be deterministic: a seeded random source, a fixed time step, inputs
-  that are recorded or scripted.
 - `Load` returns the tree of the lines it could read **and** an error (tag `TagLoadDecodeFailed`, metadata `line`) when
   a line is broken, such as the last line of a game that crashed while writing.
 - To log a small tree instead, pass it to `log/slog` as an attribute (`logger.Info("frame", "tree", tree)`). Do not call
@@ -492,6 +592,8 @@ if !slices.Equal(replay.Routes(), recorded.Routes()) {
       handlers call `.Here()` on it.
 - [ ] `Tick` is called once per frame, at the end of the frame function.
 - [ ] The real game leaves the tree nil, or dumps it regularly. There is no `if fate != nil` around `Grow`.
+- [ ] A game that records calls `Start` where the world is made and `Input` first in every tick, with values of
+      exported fields. A test plays a recording again from its tape and checks `Diverged`.
 - [ ] A test plays the same game with a tree and with a nil tree and compares the results.
 - [ ] Tests compare whole shapes (`Routes()` on `Only`/`During`), print the tree on failure, and pair every
       "did not happen" with a check that the names are right.

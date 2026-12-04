@@ -351,6 +351,82 @@ func TestAWholeGame(t *testing.T) {
 	t.Logf("%d leaves in %d steps on %d routes\n%s", tree.Len(), w.steps, len(tree.Routes()), tree)
 }
 
+// replay plays a take of a recording again, up to a tick of it, with nothing but what the tape holds: no bot decides anything.
+func replay(t *testing.T, k *destiny.Take, until int) (*World, *destiny.Tree) {
+	t.Helper()
+	var begin Begin
+	if ok, err := k.ReadStart(&begin); !ok || err != nil {
+		t.Fatalf("the take has no start: %v, %v", ok, err)
+	}
+	w, tree := newWorldSeed(t, begin.Level, begin.Seed)
+	for tick := k.First; tick < until; tick++ {
+		var in Input
+		if ok, err := k.ReadInput(tick, &in); !ok || err != nil {
+			t.Fatalf("tick %d has no input: %v, %v", tick, ok, err)
+		}
+		w.Step(in)
+	}
+	return w, tree
+}
+
+func TestTheTapeOfAGameBringsBackAnyMomentOfIt(t *testing.T) {
+	// The game at the player's: the bot plays, and the tree is written out every second.
+	played, tree := newWorldSeed(t, levelOne, 5)
+	var file bytes.Buffer
+	dump := func() {
+		if err := tree.Dump(&file); err != nil {
+			t.Fatal(err)
+		}
+	}
+	play(t, played, dump)
+	dump()
+	size := file.Len()
+
+	// The test, later, has only the file.
+	rec, err := destiny.Load(&file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	takes := rec.Takes()
+	if len(takes) != 1 || takes[0].Last != played.steps-1 {
+		t.Fatalf("%d takes; the first ends in tick %d of %d steps", len(takes), takes[0].Last, played.steps)
+	}
+	k := takes[0]
+
+	// The whole game again: the same end, by the same paths in the same ticks.
+	again, whole := replay(t, k, k.Last+1)
+	if again.state != played.state || again.steps != played.steps || again.player.pos != played.player.pos || again.player.hp != played.player.hp {
+		t.Errorf("the replay ended %v after %d steps at %v; the game %v after %d at %v",
+			again.state, again.steps, again.player.pos, played.state, played.steps, played.player.pos)
+	}
+	if d := k.Diverged(whole); d != nil {
+		t.Errorf("the replay left the recording in tick %d: missing %v, extra %v", d.Tick, d.Missing, d.Extra)
+	}
+
+	// A second before the last orc died: it lives, the quest is not done, the door is shut.
+	died := rec.Find("Orc.die.Died")
+	last := died[len(died)-1]
+	before, _ := replay(t, rec.TakeAt(last.Tick), last.Tick-60)
+	alive := 0
+	for _, o := range before.orcs {
+		if o.alive {
+			alive++
+		}
+	}
+	if alive != 1 || before.quest.kills != len(died)-1 || before.door.state == doorOpen || before.state != Playing {
+		t.Errorf("a second before: %d orcs alive, %d kills, door %v, %v", alive, before.quest.kills, before.door.state, before.state)
+	}
+
+	// From there a test can do something else than the player did: stand still, and the orc lives on.
+	for range 60 {
+		before.Step(Input{})
+	}
+	if before.quest.kills != len(died)-1 {
+		t.Errorf("the orc died although nobody swung: %d kills", before.quest.kills)
+	}
+	t.Logf("%d steps, %d leaves, %d bytes on disk", played.steps, rec.Len(), size)
+}
+
 func TestTheTreeDoesNotChangeTheGame(t *testing.T) {
 	recorded, _ := newWorld(t, levelOne)
 	plain, err := NewWorld(levelOne, nil, 1) // no tree at all

@@ -42,17 +42,40 @@ type LeafJson struct {
 	Metadata map[string]any `json:",omitempty"`
 }
 
-// TreeJson is a Tree in a form that can be marshaled: the different paths, and
-// the leaves in the order they grew.
+// StartJson is the beginning of a take (Tree.Start) in a form that can be
+// marshaled. A take without a start value has no Value.
+type StartJson struct {
+	Tick  int             `json:",omitempty"`
+	Value json.RawMessage `json:",omitempty"`
+}
+
+// InputJson is the input of a tick (Tree.Input) in a form that can be
+// marshaled. Repeat is how many ticks after Tick have the same input.
+type InputJson struct {
+	Tick   int `json:",omitempty"`
+	Repeat int `json:",omitempty"`
+	Value  json.RawMessage
+}
+
+// TreeJson is a Tree in a form that can be marshaled: the different paths, the
+// leaves in the order they grew, and the tape when the game recorded one.
 type TreeJson struct {
 	Paths  []PathJson
 	Leaves []LeafJson
+	Starts []StartJson `json:",omitempty"`
+	Inputs []InputJson `json:",omitempty"`
 }
 
 // ToJson returns the leaves that the tree holds in a form that can be
 // marshaled. The tree keeps them.
 func (t *Tree) ToJson() *TreeJson {
-	return toJson(t.Leaves())
+	tj := toJson(t.Leaves())
+	if t != nil {
+		t.core.mu.Lock()
+		tj.Starts, tj.Inputs = t.core.tape.toJson()
+		t.core.mu.Unlock()
+	}
+	return tj
 }
 
 func toJson(leaves []*Leaf) *TreeJson {
@@ -110,13 +133,27 @@ func (c *core) add(tj TreeJson, loaded map[string]*path) {
 		c.leaves = append(c.leaves, l)
 		c.tick = max(c.tick, lj.Tick)
 	}
+	for _, sj := range tj.Starts {
+		c.tape.setStart(tapeStart{tick: sj.Tick, value: slices.Clone(sj.Value)})
+	}
+	for _, ij := range tj.Inputs {
+		c.tape.setInput(ij.Tick, max(ij.Repeat, 0), slices.Clone(ij.Value))
+	}
+	c.tick = max(c.tick, c.tape.lastTick())
 }
 
 // LogValue implements slog.LogValuer. The keys match the fields of TreeJson, so
 // a logged tree can be unmarshaled into TreeJson and rebuilt with FromJson.
 func (t *Tree) LogValue() slog.Value {
 	tj := t.ToJson()
-	return slog.GroupValue(slog.Any("Paths", tj.Paths), slog.Any("Leaves", tj.Leaves))
+	attrs := []slog.Attr{slog.Any("Paths", tj.Paths), slog.Any("Leaves", tj.Leaves)}
+	if len(tj.Starts) > 0 {
+		attrs = append(attrs, slog.Any("Starts", tj.Starts))
+	}
+	if len(tj.Inputs) > 0 {
+		attrs = append(attrs, slog.Any("Inputs", tj.Inputs))
+	}
+	return slog.GroupValue(attrs...)
 }
 
 // Dump writes the leaves that the tree holds to w and then forgets them, so
@@ -125,11 +162,16 @@ func (t *Tree) LogValue() slog.Value {
 //
 // Each call writes one line of JSON, a TreeJson, that can be read on its own:
 // the output can be cut into files between two calls. A tree without leaves
-// writes nothing. Load reads the lines back.
+// and without a tape writes nothing. Load reads the lines back.
+//
+// The line also holds the tape since the last call (Tree.Start, Tree.Input),
+// which the tree forgets with the leaves.
 //
 // When writing fails, Dump returns an error with the tag TagDumpWriteFailed and
-// the tree keeps its leaves. A metadata value that JSON cannot hold (a channel,
-// a function, a NaN) is written as its text.
+// the tree keeps its leaves and its tape. A metadata value that JSON cannot
+// hold (a channel, a function, a NaN) is written as its text. A start value or
+// an input that JSON could not hold is not on the tape: Dump writes the rest
+// and then returns the error with the tag TagTapeEncodeFailed.
 //
 // Dump may be called from another goroutine than the one that grows the tree.
 // Growing does not wait for the writer.
@@ -144,21 +186,27 @@ func (t *Tree) Dump(w io.Writer) error {
 	c.mu.Lock()
 	leaves := c.leaves
 	c.leaves, c.spare = c.spare[:0], nil
+	taken := c.tape
+	c.tape = tape{}
 	c.mu.Unlock()
-	if len(leaves) == 0 {
+	if len(leaves) == 0 && taken.empty() {
 		c.mu.Lock()
 		c.spare = leaves[:0]
 		c.mu.Unlock()
 		return nil
 	}
-	// keep gives the leaves back to the tree, in front of what grew meanwhile.
+	// keep gives the leaves and the tape back to the tree, in front of what
+	// grew meanwhile.
 	keep := func() {
 		c.mu.Lock()
 		c.leaves = append(leaves, c.leaves...)
+		taken.join(c.tape)
+		c.tape = taken
 		c.mu.Unlock()
 	}
 
 	tj := toJson(leaves)
+	tj.Starts, tj.Inputs = taken.toJson()
 	line, err := json.Marshal(tj)
 	if err != nil {
 		// Some metadata does not fit in JSON: write those values as text.
@@ -185,7 +233,8 @@ func (t *Tree) Dump(w io.Writer) error {
 	c.mu.Lock()
 	c.spare = leaves[:0]
 	c.mu.Unlock()
-	return nil
+	// What the tape could not keep is said once, after the rest was written.
+	return taken.failure()
 }
 
 // Load reads what Dump wrote, any number of lines, into one tree. The root of

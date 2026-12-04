@@ -32,6 +32,12 @@
 //     event queue, a timer.
 //   - Tree.Inline leaves the calling function out of the routes: a function
 //     that only organizes code and decides nothing.
+//
+// A tree also holds a tape: what a game started from (Tree.Start) and what it
+// was given in every tick (Tree.Input). Tree.Dump writes it with the leaves. A
+// game with deterministic rules plays a recording again from its tape, up to
+// any tick (Take.ReadStart, Take.ReadInput), and Take.Diverged checks that the
+// replay took the paths of the recording.
 package destiny
 
 import (
@@ -76,6 +82,7 @@ type core struct {
 	leaves []*Leaf
 	spare  []*Leaf // the slice that the last Dump emptied, to grow into again
 	tick   int
+	tape   tape // the start values and the inputs, for playing a session again
 
 	paths  map[uint64]*path // every path that was taken, by its hash
 	lastID uint32

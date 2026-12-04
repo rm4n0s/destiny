@@ -81,12 +81,19 @@ type World struct {
 	steps  int
 }
 
+// Begin is what a game starts from: with it and the inputs of its steps, the same game is played again.
+type Begin struct {
+	Level string
+	Seed  uint64
+}
+
 // NewWorld makes the world of a level. fate may be nil. The seed decides what the orcs drop.
 func NewWorld(text string, fate *destiny.Tree, seed uint64) (*World, error) {
 	l, err := parseLevel(text)
 	if err != nil {
 		return nil, err
 	}
+	fate.Start(Begin{Level: text, Seed: seed}) // a take of the tape begins here
 	w := &World{
 		fate:   fate,
 		level:  l,
@@ -107,6 +114,7 @@ func NewWorld(text string, fate *destiny.Tree, seed uint64) (*World, error) {
 func (w *World) Step(in Input) {
 	// The routes start here, whether a test, the page or the engine below the page called Step.
 	fate := w.fate.Here()
+	fate.Input(in) // on the tape, for whoever plays this game again
 	if w.state == Playing {
 		w.dispatch()
 		w.player.act(fate, w, in)

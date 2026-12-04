@@ -1,6 +1,6 @@
 # destiny — specification
 
-This describes the package as it is implemented. [README.md](README.md) is the introduction and [AI_GUIDE.md](AI_GUIDE.md) the rules for using it. The section *Decisions* lists the decisions that were open in the first draft and what was chosen. The section at the end, *Proposed: the tape*, is a proposal and is not implemented.
+This describes the package as it is implemented. [README.md](README.md) is the introduction and [AI_GUIDE.md](AI_GUIDE.md) the rules for using it. The section *Decisions* lists the decisions that were open in the first draft and what was chosen.
 
 ## Purpose
 
@@ -33,6 +33,10 @@ Steps are joined by `->`. A method is `StructName.FuncName` (the `*` of a pointe
 
 **Tick.** One frame. `Tick()` ends the current one. Every leaf holds the number of the tick it grew in, from 0.
 
+**Tape.** What a deterministic game needs to play a session again: how each part of it started, and the input of every tick. It is recorded beside the leaves and written with them.
+
+**Take.** A part of a session that starts from nothing: one level, one match. It begins with `Start` and covers the ticks until the next `Start`.
+
 ## API
 
 ```go
@@ -54,6 +58,21 @@ func (t *Tree) Leaves() []*Leaf
 func (t *Tree) Len() int
 func (t *Tree) String() string
 
+func (t *Tree) Start(v any) // begins a take at the current tick
+func (t *Tree) Input(v any) // the input of the current tick
+func (t *Tree) Takes() []*Take
+func (t *Tree) TakeAt(tick int) *Take
+
+type Take struct{ First, Last int }
+func (k *Take) ReadStart(into any) (bool, error)
+func (k *Take) ReadInput(tick int, into any) (bool, error)
+func (k *Take) Diverged(replay *Tree) *Divergence
+
+type Divergence struct {
+    Tick           int
+    Missing, Extra []string
+}
+
 func (t *Tree) Dump(w io.Writer) error
 func Load(r io.Reader) (*Tree, error)
 func (t *Tree) ToJson() *TreeJson
@@ -72,16 +91,20 @@ func (l *Leaf) StackFrames() []StackFrame // root first
 type StackFrame struct{ FuncName, StructName, PackageName string }
 type PathJson   struct{ Route string; StackFrames []StackFrame }
 type LeafJson   struct{ Tag string; Path int; Tick int; Metadata map[string]any }
-type TreeJson   struct{ Paths []PathJson; Leaves []LeafJson }
+type StartJson  struct{ Tick int; Value json.RawMessage }
+type InputJson  struct{ Tick int; Repeat int; Value json.RawMessage }
+type TreeJson   struct{ Paths []PathJson; Leaves []LeafJson; Starts []StartJson; Inputs []InputJson }
 
 const (
     TagDumpEncodeFailed = "DumpEncodeFailed"
     TagDumpWriteFailed  = "DumpWriteFailed"
     TagLoadDecodeFailed = "LoadDecodeFailed"
+    TagTapeEncodeFailed = "TapeEncodeFailed"
+    TagTapeDecodeFailed = "TapeDecodeFailed"
 )
 ```
 
-The only dependency is `github.com/rm4n0s/errors`, for the errors of `Dump` and `Load`.
+The only dependency is `github.com/rm4n0s/errors`, for the errors of `Dump`, `Load` and the tape.
 
 ## Paths
 
@@ -163,7 +186,7 @@ What it does not do:
 
 ## Nil tree
 
-Every method works on a nil `*Tree`. `Grow` and `Tick` do nothing; `Here`, `Branch`, `Fork`, `Inline`, `During` and `Only` return nil; reads return nothing; `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
+Every method works on a nil `*Tree`. `Grow`, `Tick`, `Start` and `Input` do nothing; `Here`, `Branch`, `Fork`, `Inline`, `During`, `Only`, `Takes` and `TakeAt` return nil; reads return nothing; `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
 
 The cost of `Grow` on a nil tree is a nil check, plus whatever the Go compiler does to pass the arguments: a number passed as metadata is boxed, which allocates 8 bytes.
 
@@ -226,9 +249,9 @@ A tree keeps every leaf until `Dump`. That gives three modes:
 
 `Dump(w)`:
 
-- writes every leaf the tree holds to `w` as one line of JSON, a `TreeJson`, and then forgets them. A tree without leaves writes nothing.
+- writes every leaf the tree holds to `w` as one line of JSON, a `TreeJson`, and then forgets them. The line also holds the tape since the last dump (see *The tape*), which is forgotten with the leaves. A tree without leaves and without a tape writes nothing.
 - Each line is self-contained: the paths used by its leaves, then the leaves, each with the index of its path. The output can be cut into files between two calls, and a crash loses only what was not dumped yet.
-- When the writer fails, returns an error with the tag `TagDumpWriteFailed` (its `OriginalErr` is the writer's error) and the tree keeps the leaves, in front of what grew meanwhile.
+- When the writer fails, returns an error with the tag `TagDumpWriteFailed` (its `OriginalErr` is the writer's error) and the tree keeps the leaves and the tape, in front of what grew meanwhile.
 - A metadata value that JSON cannot hold (a function, a channel, a NaN) is written as its `fmt` text.
 - Takes the leaves out under the lock and writes outside it, so growing does not wait for the writer. It may be called from another goroutine. Calls to `Dump` are serialized.
 - The table of paths is kept across dumps, as is the tick.
@@ -248,7 +271,85 @@ Measured (`go test -bench .`, AMD Ryzen 9 6900HX, Go 1.27):
 | `Branch`, `Fork` or `Inline` at a known place | 0.3–0.7 µs, no allocation |
 | `HasRoute` over 6,000 leaves on 20 paths, not found | 0.23 ms |
 | `Dump` of 6,000 leaves | 1.9 ms |
-| A recording of `examples/crypt` on disk | 67 bytes a leaf; 18 times smaller with gzip |
+| `Input` of two gamepads, once a tick | 1.2–1.4 µs, 3 allocations |
+| A recording of `examples/crypt` on disk | 68 bytes a leaf, and 85 bytes a tick for the tape of a player who moves all the time; 17 times smaller with gzip |
+
+## The tape
+
+A recording says what happened and in which tick, but it cannot bring a game back to that moment: it holds outcomes, not what the players did. The tape holds what a deterministic game needs to play a session again: how each take started, and the input of every tick. Playing the tape up to a tick restores the state of that tick. A leaf of a recording becomes a place that a test can go to, and a session in which a person met a bug becomes a test case.
+
+### Recording
+
+- `Start(v)` begins a take at the current tick. `v` is what the game needs to begin it again: the level, the players, the seed of its random numbers. Called again in the same tick, it replaces the first. Inputs given before the first `Start` are a take without a start value.
+- `Input(v)` stores the input of the current tick: what the rules are given in it. Called again in the same tick, it replaces the first. A tick without a call has no input.
+- Both turn `v` into JSON at once. A game may pass a slice that it uses again in the next tick. (Metadata of a leaf is kept as it is given; the tape is not.) Go writes a `float64` so that it reads back as the same number, so the position of a stick survives.
+- The values mean nothing to destiny. A game with several sources of input in one tick puts them in one struct.
+- Inputs of ticks that follow each other and are equal as JSON are stored once, with their number. A held key costs nothing; a stick that moves is an entry every tick.
+- A value that JSON cannot hold (a function, a NaN) is not kept, and the error is: `ReadStart` of that take and `ReadInput` of that tick return it, and `Dump` writes everything else and then returns it, once. It has the tag `TagTapeEncodeFailed` and the tick in its metadata. In the file the take has no start value, or the tick no input.
+- `Dump` forgets the tape with the leaves, so memory stays bounded. A tree that is never dumped keeps an entry for every change of input.
+- `Only` and `During` copy leaves. The tape stays with the tree that recorded or loaded it.
+
+### On disk
+
+`TreeJson` has two fields for the tape, left out when they are empty:
+
+```go
+type StartJson struct{ Tick int; Value json.RawMessage }             // no Value: a take without a start value
+type InputJson struct{ Tick int; Repeat int; Value json.RawMessage } // Repeat: how many ticks more have the same input
+```
+
+A line of `Dump` holds the starts and the inputs since the last dump and stays self-contained. `Load` puts the lines together: equal inputs on both sides of a dump become one run again, and an input for a tick that an earlier line already gave replaces it. A tree with a tape and no leaves writes a line. Files written before the tape load as they did; a destiny without the tape reads the new files and ignores the tape. `ToJson`, `FromJson` and `LogValue` carry the tape too.
+
+### Takes
+
+`Takes()` returns the takes that the tree holds, in the order they began; `TakeAt(tick)` the one that began last at or before a tick, for example `TakeAt(leaf.Tick)`, or nil when none had begun.
+
+- A `Take` is a copy: its start value, the inputs and the leaves of its ticks. What the tree records or forgets afterwards does not change it. A tree that was just dumped holds no takes; the file does.
+- `First` is the tick in which the take began, `Last` the last tick of it that has an input (`First-1` when it has none).
+- A take covers the ticks up to the one before the next take. The last take covers the ticks up to the last one that holds a leaf or an input.
+- The tree counts ticks over the whole session. A game that counts its steps from 0 in each take is at step `tick - take.First`.
+- Equal inputs that go on from one take into the next belong to each take for its own ticks.
+
+### Playing it again
+
+destiny does not replay. The game does, with its own rules:
+
+```go
+rec, err := destiny.Load(file)
+died := rec.Find("Orc.die.Died")[0]
+take := rec.TakeAt(died.Tick)
+
+var begin Begin
+take.ReadStart(&begin)
+world, tree := newWorld(begin.Level, begin.Seed)
+
+for tick := take.First; tick < died.Tick-60; tick++ { // to a second before
+    var in Input
+    take.ReadInput(tick, &in)
+    world.Step(in)
+}
+```
+
+- `ReadStart` and `ReadInput` fill `into` as `json.Unmarshal` does. They return false when the take has no start value, or the tick has no input or is not a tick of the take. They return an error with the tag `TagTapeDecodeFailed` and the tick in its metadata when the value does not fit.
+- Read into a new variable for every tick: `json.Unmarshal` leaves alone what the JSON does not mention, so a variable that is used again may keep a part of the input of the tick before.
+- Every method works on a nil `*Take`: the reads return false, `Diverged` returns nil.
+
+### Diverged
+
+`take.Diverged(replay)` compares the take with the tree of a game that played it again. The replay is a tree that started with the take: its tick 0 is the tick `First` of the recording. Tick by tick, the routes with their tags that grew in the recording are compared with those of the replay, for the ticks that the replay has ended (`Tick`) and the take covers. Within a tick the order does not count; how often a route grew does. Metadata is not compared.
+
+It returns nil when they are the same. Otherwise it returns the first tick that differs (a tick of the recording), with the routes that are `Missing` in the replay and those that are `Extra`, sorted, once for every time.
+
+It is the check that a replay is the session that was recorded. A game whose rules are not deterministic, or have changed since, learns in which tick it left the recording.
+
+### Limits
+
+- **Deterministic rules only.** The same start value and the same inputs must give the same outcomes. A clock, random numbers without a seed, the order of a map, or the timing of goroutines in the rules break that. `Diverged` says in which tick, not why.
+- **A tape ages with the rules.** After a rule changes, the same inputs play out differently. A tape reproduces a bug in the code that recorded it; it is a weak test for the years after.
+- **A tape ages with the names.** A function that was renamed changes its routes, so `Diverged` reports the first tick with such a leaf although the replay is right.
+- **The roots must be the same.** The game that recorded and the test that replays must start their routes at the same function: `Here` at the frame function (see *Paths*).
+- **No state.** There are no snapshots: going to a tick means playing the take from its first tick. Rules that take a few microseconds a step play ten minutes in a fraction of a second.
+- **Goroutines.** Leaves whose tick is not fixed (see *Concurrency*) make `Diverged` report differences that are not there.
 
 ## Concurrency
 
@@ -263,6 +364,7 @@ Leaves grown on another goroutine arrive in the slice of leaves when that gorout
 - No package-level default tree. The tree is passed explicitly.
 - No automatic dumping and no background goroutine. `Grow` never touches the disk; the game calls `Dump` when it chooses.
 - No limit on the number of leaves. A tree that is never dumped grows until memory runs out.
+- No replaying and no state of the game. The tape holds what the game was given; the game plays it again with its own rules.
 - No wrapper that recovers panics (`errors.AsyncRecover`).
 
 ## Decisions
@@ -283,123 +385,4 @@ The first draft left these open. What was chosen, and why:
 Decided after the first release:
 
 11. **Leaving a function out of the routes.** Yes, by the function itself, with a handle (`Inline`, since v0.2.0). A mark on the tree that hides a function everywhere (as `t.Helper()` does in package `testing`) would need a look at every frame when names are resolved, and would hide the function for every caller, also those that do not know about it.
-
-## Proposed: the tape
-
-**Not implemented.** This section is a proposal that waits for the owner's decision. Nothing above changes until it is accepted.
-
-### Why
-
-A recording says what happened and in which tick, but it cannot bring a game back to that moment: it holds outcomes, not what the players did. A test that wants to stand a second before a leaf has to build that situation by hand.
-
-A **tape** holds what a deterministic game needs to play a session again: how each part of it started, and the input of every tick. Playing the tape up to a tick restores the state of that tick. A leaf of a recording becomes a place that a test can go to, and a session in which a person met a bug becomes a test case.
-
-### Concepts
-
-**Take.** A part of a session that starts from nothing: one level, one match. It begins with `Start` and covers the ticks until the next `Start`.
-
-**Start value.** What the game needs to begin a take again: the level, the players, the seed of its random numbers.
-
-**Input.** What the rules of the game were given in one tick.
-
-### API
-
-```go
-func (t *Tree) Start(v any) // begins a take at the current tick
-func (t *Tree) Input(v any) // the input of the current tick
-
-func (t *Tree) Takes() []*Take        // in the order they began
-func (t *Tree) TakeAt(tick int) *Take // the take that a tick belongs to
-
-type Take struct{ First, Last int } // the ticks that it covers
-func (k *Take) ReadStart(into any) (bool, error)
-func (k *Take) ReadInput(tick int, into any) (bool, error)
-func (k *Take) Diverged(replay *Tree) *Divergence
-
-type Divergence struct {
-    Tick    int      // of the recording
-    Missing []string // routes that the recording has in that tick and the replay does not
-    Extra   []string // routes that the replay has and the recording does not
-}
-
-const (
-    TagTapeEncodeFailed = "TapeEncodeFailed"
-    TagTapeDecodeFailed = "TapeDecodeFailed"
-)
-```
-
-### Recording
-
-- `Start(v)` begins a take at the current tick. Inputs given before the first `Start` belong to a take without a start value.
-- `Input(v)` stores the input of the current tick. Called again in the same tick, it replaces the first. A tick without a call has no input.
-- Both turn `v` into JSON at once. A game may pass a slice that it uses again in the next tick. (Metadata of a leaf is kept as it is given; the tape is not.) Go writes a `float64` so that it reads back as the same number, so the position of a stick survives.
-- The values mean nothing to destiny. A game with several sources of input in one tick puts them in one struct.
-- Inputs of ticks that follow each other and are equal as JSON are stored once, with their number. A held key costs nothing; a stick that moves is an entry every tick.
-- A value that JSON cannot hold (a function, a NaN) is not stored. `Dump` writes everything else and returns an error with the tag `TagTapeEncodeFailed` and the tick in its metadata; `ReadInput` of that tick returns the same error.
-- On a nil tree `Start` and `Input` do nothing, and `Takes` and `TakeAt` return nil. Every method works on a nil `*Take`: the reads return false, `Diverged` returns nil.
-- `Only` and `During` copy leaves. The tape stays with the tree that recorded or loaded it.
-- The cost is one `json.Marshal` of the input a tick. To be measured when it is implemented.
-
-### On disk
-
-`TreeJson` gets two fields, left out when they are empty:
-
-```go
-type StartJson struct{ Tick int; Value json.RawMessage }
-type InputJson struct{ Tick int; Repeat int; Value json.RawMessage } // Repeat: how many ticks more have the same input
-
-type TreeJson struct {
-    Paths  []PathJson
-    Leaves []LeafJson
-    Starts []StartJson
-    Inputs []InputJson
-}
-```
-
-A line of `Dump` holds the starts and the inputs since the last dump, and stays self-contained: equal inputs on both sides of a dump are two entries, which `Load` joins. A tree with a tape and no leaves writes a line. Files written before the tape load as they did; a destiny without the tape reads the new files and ignores the tape.
-
-### Playing it again
-
-destiny does not replay. The game does, with its own rules:
-
-```go
-rec, err := destiny.Load(file)
-caught := rec.Find("Thief.caught.Caught")[0]
-take := rec.TakeAt(caught.Tick)
-
-var start HeistStart
-take.ReadStart(&start)
-tree := destiny.NewTree()
-world := newWorld(start, tree)
-
-for tick := take.First; tick < caught.Tick-60; tick++ { // to a second before
-    var in []Input
-    take.ReadInput(tick, &in)
-    world.Step(in)
-}
-```
-
-- `ReadStart` and `ReadInput` fill `into` as `json.Unmarshal` does. They return false when the take has no start value or the tick has no input, and an error with the tag `TagTapeDecodeFailed` when the value does not fit.
-- `TakeAt(tick)` is the take that began last at or before the tick, for example `TakeAt(leaf.Tick)`.
-- `First` is the tick in which the take began, `Last` the last tick of it that has an input (`First-1` when it has none). The tree counts ticks over the whole session; a game that counts its steps from 0 in each take is at step `tick - take.First`.
-
-### Diverged
-
-`take.Diverged(replay)` compares the recording with the tree of a replay, tick by tick: the routes with their tags that grew in tick `First+n` of the recording with those of tick `n` of the replay, for the ticks that the replay has ended. Within a tick the order does not count; how often a route grew does. Metadata is not compared. It returns nil when they are the same, and otherwise the first tick that differs with what is missing and what is extra.
-
-It is the check that a replay is the session that was recorded. A game that is not deterministic learns the tick at which it stopped being so.
-
-### Limits
-
-- **Deterministic rules only.** The same start value and the same inputs must give the same outcomes. A clock, random numbers without a seed, the order of a map, or the timing of goroutines in the rules break that. `Diverged` says in which tick, not why.
-- **A tape ages with the rules.** After a rule changes, the same inputs play out differently. A tape reproduces a bug in the code that recorded it; it is a weak test for the years after.
-- **A tape ages with the names.** A function that was renamed changes its routes, so `Diverged` reports the first tick with such a leaf although the replay is right.
-- **No state.** There are no snapshots: going to a tick means playing the take from its first tick. Rules that take a few microseconds a step play ten minutes in a fraction of a second.
-- **Goroutines.** Leaves whose tick is not fixed (see *Concurrency*) make `Diverged` report differences that are not there.
-
-### Choices for the owner
-
-1. **Takes, or one start value per file?** Takes are proposed: one tree usually lives through a menu and several levels.
-2. **JSON at once, or keep the value until `Dump`?** JSON at once is proposed: it is safe with slices that are used again, and equal inputs are found by comparing bytes.
-3. **Does `Diverged` compare metadata?** Not proposed: numbers come back from JSON as `float64`, and routes with counts already show a different session.
-4. **The names** `Start`, `Input`, `Take`, `ReadStart`, `ReadInput`, `Diverged`.
+12. **Going back to a moment of a recording.** A tape of start values and inputs beside the leaves (since v0.3.0), and no snapshots of state: destiny cannot know the state of a game, and a deterministic game derives it from its inputs. Within that: a session is cut into takes, because one tree usually lives through a menu and several levels; a value becomes JSON at once, which is safe with slices that are used again and finds equal inputs by comparing bytes; `Diverged` compares routes and how often they grew, not metadata, whose numbers come back from JSON as `float64`.

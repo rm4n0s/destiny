@@ -151,7 +151,43 @@ if w.steps%60 == 0 {
 }
 ```
 
-`destiny.Load(file)` reads the file back into a tree, which a test queries like any other: to see what happened in a session, or to play the same inputs again and compare the two trees. A tree also logs itself through `log/slog`, and `ToJson`/`FromJson` turn it into JSON and back.
+`destiny.Load(file)` reads the file back into a tree, which a test queries like any other. A tree also logs itself through `log/slog`, and `ToJson`/`FromJson` turn it into JSON and back.
+
+### Go back to any moment of a recording
+
+A recording says what happened, not what the player did. A game with deterministic rules also puts what it was given on the **tape**: how it started, and the input of every tick.
+
+```go
+fate.Start(Begin{Level: level, Seed: seed}) // where the world is made
+
+func (w *World) Step(in Input) {
+    fate := w.fate.Here()
+    fate.Input(in) // once a tick, before the rules
+    // ...
+}
+```
+
+`Dump` writes the tape with the leaves. A test that has only the file plays the game again, and stops where it wants:
+
+```go
+rec, _ := destiny.Load(file)
+died := rec.Find("Orc.die.Died")[0]
+take := rec.TakeAt(died.Tick)
+
+var begin Begin
+take.ReadStart(&begin)
+w, tree := newWorld(begin.Level, begin.Seed)
+for tick := take.First; tick < died.Tick-60; tick++ { // to a second before the orc died
+    var in Input
+    take.ReadInput(tick, &in)
+    w.Step(in)
+}
+if d := take.Diverged(tree); d != nil {
+    t.Fatalf("the replay left the recording in tick %d: %v %v", d.Tick, d.Missing, d.Extra)
+}
+```
+
+A session in which somebody met a bug becomes a test case. `Diverged` is the check that the replay is that session: the same routes, in the same ticks. It works for rules that are deterministic, and for as long as they do not change: a tape reproduces a bug in the code that recorded it.
 
 ### Print the tree
 
@@ -166,9 +202,10 @@ Measured on an AMD Ryzen 9 6900HX with Go 1.27 (`go test -bench .`):
 | `Grow` without metadata, ten calls deep | 1.3 µs | 48 B, 1 allocation |
 | `Grow` with one key-value pair | 1.5 µs | 392 B, 4 allocations |
 | `Branch`, `Fork`, `Here` or `Inline` at a place the tree has seen | 0.3–0.7 µs | none |
+| `Input` of two gamepads, once a tick | 1.2–1.4 µs | 190–380 B, 3 allocations |
 | `Grow` on a nil tree | a nil check | none; 8 B when a number is passed as metadata |
 
-A recording of the example game `crypt` takes 67 bytes a leaf on disk, and gzip makes it 18 times smaller.
+A recording of the example game `crypt` takes 68 bytes a leaf on disk, and 85 bytes a tick for the tape of a player who moves all the time. gzip makes it 17 times smaller.
 
 ## Examples
 
@@ -181,4 +218,4 @@ Each has tests of its rules and tests of its real page on Glutter's test harness
 
 ## More
 
-[SPEC.md](SPEC.md) describes every rule in detail: where a route starts, how names are matched, what `Branch`, `Fork`, `Here` and `Inline` do to a path, and the format of a dump.
+[SPEC.md](SPEC.md) describes every rule in detail: where a route starts, how names are matched, what `Branch`, `Fork`, `Here` and `Inline` do to a path, the tape, and the format of a dump.

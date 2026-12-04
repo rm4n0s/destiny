@@ -77,6 +77,29 @@ func BenchmarkInline(b *testing.B) {
 	}
 }
 
+// BenchmarkInput is a tick of a game for two players that records its inputs: an input that changes in every tick, and one that is
+// held.
+func BenchmarkInput(b *testing.B) {
+	type pad struct {
+		X, Y        float64
+		Sneak, Use  bool
+		Throw, Menu bool
+	}
+	for name, moves := range map[string]float64{"held": 0, "changing": 1} {
+		b.Run(name, func(b *testing.B) {
+			tree := destiny.NewTree()
+			in := []pad{{X: 0.25, Y: -0.5, Sneak: true}, {X: 1}}
+			b.ReportAllocs()
+			for i := 0; b.Loop(); i++ {
+				in[0].X += moves * 0.001
+				tree.Input(in)
+				tree.Tick()
+				drain(b, tree, i)
+			}
+		})
+	}
+}
+
 func BenchmarkFork(b *testing.B) {
 	tree := destiny.NewTree()
 	b.ReportAllocs()
