@@ -3,7 +3,7 @@
 Read this whole file before writing code that uses this package. Every rule below comes from a mistake that was made while
 building the two games in [`examples`](examples) and two larger games after them.
 
-This guide is for **v0.5.0**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
+This guide is for **v0.5.1**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
 
 ## 1. Mental model
 
@@ -231,8 +231,8 @@ func run(fate *destiny.Tree, n *node, o *Orc, w *World) bool {
   `w.fight(phase)`. Routes read `World.Step->Wave->World.fight...`.
 - Calling `Branch` twice in one function, on the handle it returned, nests the names: `fate.Branch("Guard").Branch("Chasing")`
   gives `Guard->Chasing`.
-- `Branch` at a place the tree has seen before allocates nothing, so calling it for every node of a behaviour tree in
-  every frame is fine. It is not free: see R12 before calling it for every tile of a map.
+- `Branch` at a place the tree has seen before allocates nothing, but it is not free. Count how often a frame calls it
+  before you call it for every node of every entity (R12).
 
 ### R6. Use `Fork` to hand a path to a goroutine or to a later frame.
 
@@ -358,12 +358,23 @@ behaves as before. That is accepted. Keep it cheap:
 - Do not move a decision to make a route shorter, and do not grow through a stored tree to skip a function (R1).
 - A function whose name must not matter gets a fixed name with `Branch` (R5).
 
-### R12. `Here`, `Branch` and `Fork` walk the call stack every time. Keep them out of hot loops.
+### R12. `Here`, `Branch` and `Fork` walk the call stack every time. Count the calls of a frame.
 
-Each call costs 0.3 to 0.7 µs on a tree that records, whether a leaf grows afterwards or not (on a nil tree: a nil
-check). Once per entity per frame is nothing. Once per tile of a map per frame is not: in one game, handles that were
-made for every heated tile and every person in every step, before a check that almost always returned at once, were
-more than half the time of a recorded step.
+Each call costs 0.3 to 0.7 µs on a tree that records, whether a leaf grows afterwards or not. On a nil tree it is a nil
+check, so a game that plays without a tree pays nothing.
+
+Do not judge the cost by one call. Multiply it by the calls of a frame and compare it with what the frame costs without
+a tree. Two games measured it:
+
+| Game | Handles in a step | A recorded step |
+|---|---|---|
+| A map of heated tiles | one for every tile and every person | more than half of it was handles |
+| A zoo, one `Branch` for the state of every animal and visitor | one for every body | 75 µs instead of 23 µs; `Branch` alone was 47 % |
+
+The second game followed R5 as it is written. Once per entity per frame is cheap for ten entities and can be most
+of a step for a hundred.
+
+**Where a cheap check can come first, put it first:**
 
 ```go
 // WRONG: a handle for every tile in every frame, used for one tile in a thousand
@@ -385,10 +396,32 @@ func (t *Tile) update(fate *destiny.Tree, w *World) {
 }
 ```
 
+**Where no check can come first** (a state machine: a leaf may grow anywhere below the `Branch`), choose:
+
+- Leave out the states that grow nothing. An animal that rests grows no leaf, so that state needs no handle:
+
+  ```go
+  func (a *Animal) run(fate *destiny.Tree, w *World) {
+      if a.state == Resting {
+          a.rest(w) // grows nothing: no handle, no tree
+          return
+      }
+      fate = fate.Branch(a.state.String())
+      ...
+  }
+  ```
+
+- Or accept it, when the tree is only there in tests and in recorded games. 75 µs is still a small part of a frame of
+  16 700 µs. What it slows down is a test that plays thousands of steps with a bot.
+- Do not move the state from the route to the metadata to save the call. The route is what tells the story.
+
+More:
+
 - `Grow` walks the stack too (1.3 µs and more), but only when something happened.
 - A `Fork` that is stored for later is made when the thing starts (a barrel begins to hiss), not in every frame while
   it waits.
-- When a recorded step seems slow, profile it: `runtime.Callers` at the top means handles in a loop.
+- Measure a step with a nil tree and with a tree before you trust either number. When the recorded step seems slow,
+  profile it: `runtime.Callers` at the top means handles in a loop.
 
 ## 4. Testing with a tree (the reason this package exists)
 
