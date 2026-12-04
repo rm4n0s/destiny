@@ -198,6 +198,12 @@ func (o *options) cut(tree *destiny.Tree) *destiny.Tree {
 // run prints what the arguments ask for.
 func run(args []string, out io.Writer) error {
 	o, name, err := parse(args)
+	if errors.Is(err, flag.ErrHelp) { // -h was asked for: it is no mistake
+		if _, err := fmt.Fprintln(out, usage); err != nil {
+			return errors.NewErr(TagWriteFailed, err)
+		}
+		return nil
+	}
 	if err != nil {
 		return err
 	}

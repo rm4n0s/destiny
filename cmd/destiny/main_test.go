@@ -147,6 +147,18 @@ func TestTheCommandReadsAPackedRecording(t *testing.T) {
 	}
 }
 
+func TestTheCommandHelps(t *testing.T) {
+	for _, arg := range []string{"-h", "-help", "--help"} {
+		var out bytes.Buffer
+		if err := run([]string{arg}, &out); err != nil || out.String() != usage+"\n" {
+			t.Errorf("%s: %v\n%s", arg, err, out.String())
+		}
+	}
+	if e, ok := errors.FromError(run([]string{"-h"}, full{})); !ok || !e.HasRoute("run."+TagWriteFailed) {
+		t.Errorf("got %v", e)
+	}
+}
+
 func TestWhatTheCommandRefuses(t *testing.T) {
 	broken := recording(t, "{not a line of a dump\n")
 	notPacked := filepath.Join(t.TempDir(), "odd")

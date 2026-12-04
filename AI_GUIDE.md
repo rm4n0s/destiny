@@ -3,7 +3,7 @@
 Read this whole file before writing code that uses this package. Every rule below comes from a mistake that was made while
 building the two games in [`examples`](examples) and two larger games after them.
 
-This guide is for **v0.5.1**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
+This guide is for **v0.5.2**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
 
 ## 1. Mental model
 
