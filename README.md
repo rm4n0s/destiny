@@ -108,19 +108,18 @@ func run(fate *destiny.Tree, n *node, o *Orc, w *World) bool {
 
 The same works for the states of a state machine: `fate.Branch(w.phase.String())`.
 
-### Keep a helper out of the routes
+Every function between the frame function and `Grow` is in the route, also one that only organizes code. Moving code into a new function changes the routes below it, so a test names the shortest part of a route that tells the cause apart: `Orc.hurt->Orc.die.Died` does not mind what is above `Orc.hurt`. (`Inline`, which left a function out in v0.2.0 and v0.3.0, was removed in v0.4.0.)
 
-Every function between the frame function and `Grow` is in the route. A function that only organizes code, and decides nothing, calls `Inline` so that the routes are what they were without it:
+### Count what happened
+
+`Counts` says how often a leaf grew along each route, `TagCounts` how often each tag grew:
 
 ```go
-func (w *World) play(fate *destiny.Tree, in Input) {
-    fate = fate.Inline()
-    w.player.act(fate, in)
-}
-// World.Step->Player.act..., not World.Step->World.play->Player.act...
+rec.TagCounts()                        // map[Damaged:6 Died:3 Escaped:1 Opened:1 ...]
+rec.Only("Orc.think").Counts()         // by route: what the orcs decided, and how often
 ```
 
-Moving code into such a function then breaks no test. A function where a decision is made stays in the routes: that is what the tests are about.
+Counted over the games of a bot, they find what no assertion asks about: a door that was opened and closed three hundred times in games that all ended well.
 
 ### Carry a path to a goroutine, or to a later frame
 
@@ -189,6 +188,15 @@ if d := take.Diverged(tree); d != nil {
 
 A session in which somebody met a bug becomes a test case. `Diverged` is the check that the replay is that session: the same routes, in the same ticks. It works for rules that are deterministic, and for as long as they do not change: a tape reproduces a bug in the code that recorded it.
 
+### Read a recording without writing code
+
+```
+go run github.com/rm4n0s/destiny/cmd/destiny session.destiny Orc.die       # every such leaf: tick, route, metadata
+go run github.com/rm4n0s/destiny/cmd/destiny -counts session.destiny       # how often each route grew
+```
+
+The tick of a leaf is where a replay goes to.
+
 ### Print the tree
 
 `fmt.Println(tree)` draws the tree shown at the top. A failing test should print it: `t.Errorf("unexpected tree:\n%s", tree)`.
@@ -201,11 +209,13 @@ Measured on an AMD Ryzen 9 6900HX with Go 1.27 (`go test -bench .`):
 |---|---|---|
 | `Grow` without metadata, ten calls deep | 1.3 µs | 48 B, 1 allocation |
 | `Grow` with one key-value pair | 1.5 µs | 392 B, 4 allocations |
-| `Branch`, `Fork`, `Here` or `Inline` at a place the tree has seen | 0.3–0.7 µs | none |
+| `Branch`, `Fork` or `Here` at a place the tree has seen | 0.3–0.7 µs | none |
 | `Input` of two gamepads, once a tick | 1.2–1.4 µs | 190–380 B, 3 allocations |
 | `Grow` on a nil tree | a nil check | none; 8 B when a number is passed as metadata |
 
-A recording of the example game `crypt` takes 68 bytes a leaf on disk, and 85 bytes a tick for the tape of a player who moves all the time. gzip makes it 17 times smaller.
+`Here`, `Branch` and `Fork` walk the call stack whether a leaf grows afterwards or not: make a handle after the check that returns early, not for every tile in every frame.
+
+A recording of the example game `crypt` takes 68 bytes a leaf on disk, and 85 bytes a tick for the tape of a player who moves all the time, or 26 when the direction is rounded to two decimals. gzip makes it 17 times smaller.
 
 ## Examples
 
@@ -218,4 +228,4 @@ Each has tests of its rules and tests of its real page on Glutter's test harness
 
 ## More
 
-[SPEC.md](SPEC.md) describes every rule in detail: where a route starts, how names are matched, what `Branch`, `Fork`, `Here` and `Inline` do to a path, the tape, and the format of a dump.
+[SPEC.md](SPEC.md) describes every rule in detail: where a route starts, how names are matched, what `Branch`, `Fork` and `Here` do to a path, the tape, and the format of a dump.

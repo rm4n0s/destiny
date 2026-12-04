@@ -21,7 +21,7 @@ A game has few errors but many outcomes. Each outcome is reached through a chain
 
 **Leaf.** One outcome: a tag, optional metadata, the tick it grew in, and its path.
 
-**Path.** The steps from the root of the tree to where a leaf grew. A step is a function on the call stack or a name given by `Branch`. A function that called `Inline` is not a step. Identical paths are stored once and shared by their leaves.
+**Path.** The steps from the root of the tree to where a leaf grew. A step is a function on the call stack or a name given by `Branch`. Identical paths are stored once and shared by their leaves.
 
 **Route.** A path as text, followed by the tag of a leaf:
 
@@ -46,11 +46,12 @@ func (t *Tree) Grow(tag string, metadata ...any)
 func (t *Tree) Here() *Tree
 func (t *Tree) Branch(name string) *Tree
 func (t *Tree) Fork() *Tree
-func (t *Tree) Inline() *Tree
 func (t *Tree) Tick() int
 
 func (t *Tree) HasRoute(route string) bool
 func (t *Tree) Routes() []string
+func (t *Tree) Counts() map[string]int
+func (t *Tree) TagCounts() map[string]int
 func (t *Tree) Find(route string) []*Leaf
 func (t *Tree) Only(route string) *Tree
 func (t *Tree) During(first, last int) *Tree
@@ -117,10 +118,9 @@ Every growing call captures the call stack of its caller. What that stack **adds
 | `Grow` | base path + what the stack adds. A leaf always has a step: when both are empty, the function that called `Grow`. |
 | `Fork` | base path + what the stack adds. |
 | `Branch(name)` | base path + what the stack adds, with its last function (the caller of `Branch`) replaced by `name`. When the stack adds nothing, `name` is appended. |
-| `Inline` | base path + what the stack adds, without its last function (the caller of `Inline`). |
 | `Here` | base path + the caller of `Here`, and nothing else of the stack. |
 
-`Fork`, `Branch`, `Inline` and `Here` return a handle whose base is that path and the stack of the call.
+`Fork`, `Branch` and `Here` return a handle whose base is that path and the stack of the call.
 
 Consequences:
 
@@ -132,50 +132,25 @@ Consequences:
 - **`Fork` to a later moment** on the same goroutine (an event queue): the functions that were already running when `Fork` was called are shared, so only the handling functions are added. `World.step->World.physics->World.overlap->World.dispatch->World.onEnter.DoorOpened`.
 - **`Here` on a fork** adds the handler alone, whatever dispatched it: `...->Quest.onKill->Door.onQuestCompleted.Unlocking`.
 - A fork used in the function that made it adds nothing.
-- **`Inline` in a function that only organizes code** leaves that function out of what grows through the handle: `World.Step->Thief.act` instead of `World.Step->World.play->Thief.act`. It is `Branch` without a name. See *Leaving a function out*.
+- **A function that only organizes code** is in the routes like any other: `World.Step->World.play->Thief.act`. See *Functions that only organize*.
 
-Paths are interned: the same call stack through the same handle is one path object, found by a hash of the program counters and compared exactly. `Fork`, `Branch`, `Inline` and `Here` return the same handle every time they are called at the same place through the same handle, and allocate nothing after the first time. Names are resolved from program counters once per path, on the first query.
+Paths are interned: the same call stack through the same handle is one path object, found by a hash of the program counters and compared exactly. `Fork`, `Branch` and `Here` return the same handle every time they are called at the same place through the same handle, and allocate nothing after the first time. Names are resolved from program counters once per path, on the first query.
 
 The table of paths is bounded by the code: it stops growing when every path has been taken. This holds only while tags and `Branch` names come from a fixed set. An ID in a name would add a path per entity, forever.
 
-The call stack is captured whole, however deep. Up to 64 frames it is captured without allocating.
+The call stack is captured whole, however deep, by every growing call: `Grow`, and also `Here`, `Branch` and `Fork`, whether a leaf grows through their handle afterwards or not. Up to 64 frames it is captured without allocating. A handle that is made for every tile of a map in every frame is paid for in every frame; a function makes its handle after the check that returns early.
 
-## Leaving a function out
+## Functions that only organize
 
-Every function between the frame function and a `Grow` line is in the route. That is wanted for a function that decides something. It is a false alarm for a function that only organizes code: in a game built with destiny, moving the body of the frame function into a helper put the name of the helper into every route, and seven tests failed although the game behaved as before. `Inline` lets such a function say that it counts as part of its caller.
+Every function between the frame function and a `Grow` line is in the route: one that decides something, and one that only organizes code (the body of a frame function that was moved into its own function, a loop over entities, a helper that does bookkeeping before it grows a leaf). Nothing leaves a function out.
 
-```go
-func (w *World) Step(in []Input) {
-    fate := w.fate.Here()
-    defer w.fate.Tick()
-    w.play(fate, in)
-}
+So routes change when code is moved or a function is renamed, and tests that name those routes fail although the program behaves as before. That is accepted (decision 11). What keeps it cheap:
 
-func (w *World) play(fate *destiny.Tree, in []Input) {
-    fate = fate.Inline() // play is not in the routes
-    for i, t := range w.thieves {
-        t.act(fate, in[i])
-    }
-}
-// World.Step->Thief.act->Thief.use.Stolen, with or without play
-```
+- A test names the shortest part of a route that tells the cause apart (`Fire.spread->Tile.ignite.Ignited`). A function that is added above that part changes nothing for it. A comparison of whole routes (`Routes`) fails.
+- A function whose name must not matter gets a name that stays, with `Branch`.
+- A helper that several causes share comes after its cause in the route, so the cause can still be named: `breathe->fall.Down`, `scorch->fall.Down`.
 
-- **Only through the handle.** Routes grown through the handle that `Inline` returned leave the function out. Routes grown through the handle that the function was given still have it.
-- **A leaf grown in the function itself**, through the new handle, has the path of the caller: it reads as if the caller grew it. A helper that does some bookkeeping and grows the leaf of its caller can be written this way.
-- **Functions in between stay.** With `outer` calling `middle`, and `middle` calling a helper that calls `Inline`, routes read `outer->middle->...`.
-- **Nested.** A function that calls `Inline` and passes the handle to another one that calls `Inline` leaves both out.
-- **A function that calls itself** and calls `Inline` in every call is not in the routes at all.
-- **A closure** that calls `Inline` on the handle it captured is left out. A closure that was not given the handle cannot be: only the function that holds the handle can leave itself out.
-- **With `Branch`** in the same function it changes nothing: `fate.Inline().Branch("Name")` gives the same path as `fate.Branch("Name")`.
-- **On a fork in a goroutine**, the function that the goroutine runs can leave itself out: the route continues the path of the fork.
-- **No step left.** A leaf always has a step. When a function called by the function that made the tree calls `Inline` and grows a leaf itself, with no `Here` above it, no step is left, and the leaf takes the function that called `Grow`: the function shows after all. A frame function that calls `Here` never meets this.
-- **On disk** nothing changes: a function that was left out is not among the steps of a path, in `StackFrames` or in a dump.
-
-What it does not do:
-
-- **Renaming.** A function that is in a route and gets another name changes the route. `Branch` gives such a function a name that stays.
-- **Taking a function away.** Putting the body of a function that was in the routes into its caller by hand changes the routes.
-- **New outcomes.** A test that compares the whole shape of a tree fails when a rule is added below it. That is a matter of how much a test compares (`Only`, `During`).
+`Inline`, which v0.2.0 and v0.3.0 had, left the calling function out of the routes grown through the handle it returned. It was removed in v0.4.0. A program that calls it does not compile; without the call, the function is in the routes. On disk nothing changed: a dump holds the steps of each path, so a recording made with `Inline` loads as it was written.
 
 ## Growing
 
@@ -186,7 +161,7 @@ What it does not do:
 
 ## Nil tree
 
-Every method works on a nil `*Tree`. `Grow`, `Tick`, `Start` and `Input` do nothing; `Here`, `Branch`, `Fork`, `Inline`, `During`, `Only`, `Takes` and `TakeAt` return nil; reads return nothing; `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
+Every method works on a nil `*Tree`. `Grow`, `Tick`, `Start` and `Input` do nothing; `Here`, `Branch`, `Fork`, `During`, `Only`, `Takes` and `TakeAt` return nil; reads return nothing (`Counts` and `TagCounts` an empty map); `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
 
 The cost of `Grow` on a nil tree is a nil check, plus whatever the Go compiler does to pass the arguments: a number passed as metadata is boxed, which allocates 8 bytes.
 
@@ -213,6 +188,8 @@ For the leaf `Game.Tick->EnemyAI.decide->EnemyAI.flee.LowHealth`:
 (`errors` uses a plain substring test, in which `flee.Low` would match.)
 
 **`Routes()`** returns each different route once, in the order it first grew. It describes the shape of the tree: comparing it with a list of expected routes checks both what happened and that nothing else did.
+
+**`Counts()`** returns how often a leaf grew along each route: a map whose keys are the routes of `Routes`. **`TagCounts()`** returns how often each tag grew, along whatever route. Both count the leaves that the tree holds: all of them on a tree that `Load` returned, those since the last `Dump` on a tree that records. On a part of a tree: `tree.Only("Barrel.explode").TagCounts()`. Counted over many games they show what never happens and what happens far too often, which no single assertion asks about.
 
 **`Find(route)`** returns the leaves whose route matches, in the order they grew: to count, to read metadata, to compare ticks.
 
@@ -268,11 +245,11 @@ Measured (`go test -bench .`, AMD Ryzen 9 6900HX, Go 1.27):
 |---|---|
 | `Grow` without metadata, ten calls deep | 1.3 µs, 48 B, 1 allocation |
 | `Grow` with one key-value pair | 1.5 µs, 392 B, 4 allocations |
-| `Branch`, `Fork` or `Inline` at a known place | 0.3–0.7 µs, no allocation |
+| `Branch`, `Fork` or `Here` at a known place | 0.3–0.7 µs, no allocation |
 | `HasRoute` over 6,000 leaves on 20 paths, not found | 0.23 ms |
 | `Dump` of 6,000 leaves | 1.9 ms |
 | `Input` of two gamepads, once a tick | 1.2–1.4 µs, 3 allocations |
-| A recording of `examples/crypt` on disk | 68 bytes a leaf, and 85 bytes a tick for the tape of a player who moves all the time; 17 times smaller with gzip |
+| A recording of `examples/crypt` on disk | 68 bytes a leaf, and 85 bytes a tick for the tape of a player who moves all the time, 26 when the direction is rounded to two decimals; 17 times smaller with gzip |
 
 ## The tape
 
@@ -284,7 +261,7 @@ A recording says what happened and in which tick, but it cannot bring a game bac
 - `Input(v)` stores the input of the current tick: what the rules are given in it. Called again in the same tick, it replaces the first. A tick without a call has no input.
 - Both turn `v` into JSON at once. A game may pass a slice that it uses again in the next tick. (Metadata of a leaf is kept as it is given; the tape is not.) Go writes a `float64` so that it reads back as the same number, so the position of a stick survives.
 - The values mean nothing to destiny. A game with several sources of input in one tick puts them in one struct.
-- Inputs of ticks that follow each other and are equal as JSON are stored once, with their number. A held key costs nothing; a stick that moves is an entry every tick.
+- Inputs of ticks that follow each other and are equal as JSON are stored once, with their number. A held key costs nothing; a stick that moves is an entry every tick, and so is a direction that a bot works out again in every tick with other last decimals. A game rounds such numbers before it gives them to its rules and to `Input`.
 - A value that JSON cannot hold (a function, a NaN) is not kept, and the error is: `ReadStart` of that take and `ReadInput` of that tick return it, and `Dump` writes everything else and then returns it, once. It has the tag `TagTapeEncodeFailed` and the tick in its metadata. In the file the take has no start value, or the tick no input.
 - `Dump` forgets the tape with the leaves, so memory stays bounded. A tree that is never dumped keeps an entry for every change of input.
 - `Only` and `During` copy leaves. The tape stays with the tree that recorded or loaded it.
@@ -384,5 +361,7 @@ The first draft left these open. What was chosen, and why:
 
 Decided after the first release:
 
-11. **Leaving a function out of the routes.** Yes, by the function itself, with a handle (`Inline`, since v0.2.0). A mark on the tree that hides a function everywhere (as `t.Helper()` does in package `testing`) would need a look at every frame when names are resolved, and would hide the function for every caller, also those that do not know about it.
+11. **Leaving a function out of the routes.** No. `Inline` did it from v0.2.0, by the function itself, with a handle, and was removed in v0.4.0. A game built on it showed what it cost: it was called at the top of helpers that run for every tile and every person in every step, and its walks of the call stack were more than half the time of a recorded step; its rule, never in a function that decides something, did not hold in practice, where helpers that decide and grow the leaf of their caller used it too; and what it prevented, tests that fail after code was moved, is a false alarm that the owner of this package would rather have than a second kind of function. Tests that name the end of a route do not have it.
 12. **Going back to a moment of a recording.** A tape of start values and inputs beside the leaves (since v0.3.0), and no snapshots of state: destiny cannot know the state of a game, and a deterministic game derives it from its inputs. Within that: a session is cut into takes, because one tree usually lives through a menu and several levels; a value becomes JSON at once, which is safe with slices that are used again and finds equal inputs by comparing bytes; `Diverged` compares routes and how often they grew, not metadata, whose numbers come back from JSON as `float64`.
+13. **Counting.** `Counts` and `TagCounts` (since v0.4.0). In two games the most useful question to a tree was not whether a route grew but how often everything did, over many games of a bot: a door that was opened and closed three hundred times in games that all ended well. It was written by hand each time.
+14. **A command.** `cmd/destiny` (since v0.4.0) prints the leaves of a file with their ticks, or the counts of its routes. Finding the tick of a leaf is the first step of every replay, and should not need a program.

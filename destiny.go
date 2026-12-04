@@ -20,7 +20,8 @@
 //
 // Tree.HasRoute reports whether the tree grew a given path.
 //
-// A path is made of the functions on the call stack. Four methods change what
+// A path is made of the functions on the call stack: every function between the
+// root and the line that grows a leaf is in its route. Three methods change what
 // the call stack alone would give:
 //
 //   - Tree.Here starts the routes at the calling function, whatever an engine
@@ -30,8 +31,6 @@
 //     that calls itself.
 //   - Tree.Fork carries a path to another goroutine or to a later moment: an
 //     event queue, a timer.
-//   - Tree.Inline leaves the calling function out of the routes: a function
-//     that only organizes code and decides nothing.
 //
 // A tree also holds a tape: what a game started from (Tree.Start) and what it
 // was given in every tick (Tree.Input). Tree.Dump writes it with the leaves. A
@@ -67,10 +66,10 @@ type StackFrame struct {
 // A tree keeps every leaf until Dump writes them out, so a tree that records a
 // long session has to be dumped from time to time.
 //
-// A Tree is safe for concurrent use. The handles that Here, Branch, Fork and
-// Inline return grow leaves on the same tree, and the methods that read the tree (HasRoute,
-// Routes, Leaves, String...) read all of it whichever handle they are called
-// on.
+// A Tree is safe for concurrent use. The handles that Here, Branch and Fork
+// return grow leaves on the same tree, and the methods that read the tree
+// (HasRoute, Routes, Counts, Leaves, String...) read all of it whichever handle
+// they are called on.
 type Tree struct {
 	core *core
 	at   *path // where the leaves grown through this handle continue from
@@ -232,38 +231,6 @@ func (t *Tree) Here() *Tree {
 	return c.intern(kindHere, t.at, "", pcs).handle
 }
 
-// Inline returns a handle in whose routes the calling function does not appear:
-// it counts as part of the function that called it.
-//
-// Every function between the frame function and a Grow line is in the route.
-// That is wanted for a function that decides something. A function that only
-// organizes code (the body of a frame function that was moved into its own
-// function, a loop over entities, a closure) calls Inline first and goes on
-// with the handle, so that the routes are what they were without it:
-//
-//	func (w *World) play(fate *destiny.Tree, in Input) {
-//	    fate = fate.Inline()
-//	    w.player.act(fate, in) // World.Step->Player.act, not World.Step->World.play->Player.act
-//	}
-//
-// Only what grows through the handle leaves the function out. A leaf grown in
-// the function itself, through the handle, has the path of the caller.
-//
-// Inline is Branch without a name. It does nothing about a function that was
-// renamed: give that one a name that stays, with Branch.
-func (t *Tree) Inline() *Tree {
-	if t == nil {
-		return nil
-	}
-	var buf [stackBuf]uintptr
-	pcs := callers(&buf, 1)
-
-	c := t.core
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.intern(kindInline, t.at, "", pcs).handle
-}
-
 // Tick ends the current tick and starts the next one. It returns the number of
 // the tick that starts. Call it at the end of each frame: every leaf then knows
 // in which frame it grew (Leaf.Tick), counted from 0.
@@ -361,6 +328,34 @@ func (t *Tree) Routes() []string {
 		routes = append(routes, r)
 	}
 	return routes
+}
+
+// Counts returns how often a leaf grew along each route of the tree. Its keys
+// are the routes that Routes lists. Over one game it says what happened how
+// often; over many games it shows what never happens and what happens far too
+// often. Cut the tree first to count a part of it: Only(route).Counts().
+func (t *Tree) Counts() map[string]int {
+	counts := make(map[string]int)
+	routes := make(map[leafKey]string) // a route is worked out once for each line of the tree
+	for _, l := range t.Leaves() {
+		k := l.key()
+		r, ok := routes[k]
+		if !ok {
+			r = l.Route()
+			routes[k] = r
+		}
+		counts[r]++
+	}
+	return counts
+}
+
+// TagCounts returns how often a leaf with each tag grew, along whatever route.
+func (t *Tree) TagCounts() map[string]int {
+	counts := make(map[string]int)
+	for _, l := range t.Leaves() {
+		counts[l.Tag]++
+	}
+	return counts
 }
 
 // HasRoute reports whether the tree grew a leaf along the given route. See

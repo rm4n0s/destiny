@@ -13,7 +13,7 @@ go run ./bastion
 
 | Game | What it is | What it shows of destiny |
 |---|---|---|
-| [`crypt`](crypt) | A dungeon: kill three orcs with a sword, the door opens a second later, walk out. | `Here` at the frame function; a behaviour tree named with `Branch`; the chain of consequences of one swing; three orcs through the same code, told apart by metadata; an event handled in a later frame and a timer, carried with `Fork`; `Tick` and timing across frames; the tape (`Start`, `Input`), with which a test plays a recorded game again to a second before an orc died. |
+| [`crypt`](crypt) | A dungeon: kill three orcs with a sword, the door opens a second later, walk out. | `Here` at the frame function; a behaviour tree named with `Branch`; the chain of consequences of one swing; three orcs through the same code, told apart by metadata; an event handled in a later frame and a timer, carried with `Fork`; `Tick` and timing across frames; the tape (`Start`, `Input`), with which a test plays a recorded game again to a second before an orc died; the games of a bot, recorded, counted (`TagCounts`) and played again without the bot. |
 | [`bastion`](bastion) | A tower defence: build towers, beat three waves of creeps. | A state machine named with `Branch`; path-finding on another goroutine and its answer coming back, both carried with `Fork`; leaves of another goroutine in tests. |
 
 Both games:
@@ -31,7 +31,7 @@ Both games:
 
 The tests to read first:
 
-- `crypt/world_test.go`: `TestASwingThatKillsStartsAChain`, `TestTheMindOfAnOrc`, `TestTheLastKillOpensTheDoorAMomentLater`, `TestARecordedGameIsPlayedAgain`, `TestTheTapeOfAGameBringsBackAnyMomentOfIt`.
+- `crypt/world_test.go`: `TestASwingThatKillsStartsAChain`, `TestTheMindOfAnOrc`, `TestTheLastKillOpensTheDoorAMomentLater`, `TestARecordedGameIsPlayedAgain`, `TestTheTapeOfAGameBringsBackAnyMomentOfIt`, `TestGamesOfTheBotAreRecordedCountedAndPlayedAgain`.
 - `bastion/world_test.go`: `TestATowerThatClosesTheWayIsTakenBack`, `TestWithoutTowersTheBaseFalls`, `TestATowerShootsWhatComesNear`.
 - `crypt/game_test.go` and `bastion/game_test.go`: the same trees, grown by the real page with Glutter's ticker above it.
 

@@ -2,6 +2,7 @@ package destiny_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	stdErrors "errors"
 	"log/slog"
@@ -163,7 +164,7 @@ func TestDump_ToAFileKeepsALongSessionSmall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // it was only read
 	loaded, err := destiny.Load(file)
 	if err != nil {
 		t.Fatal(err)
@@ -344,5 +345,43 @@ func TestSlog_ALoggedTreeIsRebuilt(t *testing.T) {
 	NewGame(replay, hp, true).Tick()
 	if !slices.Equal(replay.Routes(), logged.Routes()) {
 		t.Errorf("the replay took other paths:\n%s\nlogged:\n%s", replay, logged)
+	}
+}
+
+// A recording compresses well, and Dump and Load take any writer and reader.
+func TestDump_ThroughGzip(t *testing.T) {
+	tree := destiny.NewTree()
+	var file bytes.Buffer
+	zip := gzip.NewWriter(&file)
+	g := NewGame(tree, 12, true)
+	for second := range 3 {
+		for range 60 {
+			g.Tick()
+		}
+		if err := tree.Dump(zip); err != nil {
+			t.Fatal(err)
+		}
+		if err := zip.Flush(); err != nil { // what was dumped is in the file, also when the game crashes later
+			t.Fatal(err)
+		}
+		// Each second can be read from what the file holds so far.
+		soFar, err := gzip.NewReader(bytes.NewReader(file.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if part, _ := destiny.Load(soFar); part.Len() != (second+1)*120 {
+			t.Errorf("after %d dumps the file holds %d leaves", second+1, part.Len())
+		}
+	}
+	if err := zip.Close(); err != nil {
+		t.Fatal(err)
+	}
+	unzip, err := gzip.NewReader(&file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := destiny.Load(unzip)
+	if err != nil || loaded.Len() != 360 || loaded.TagCounts()["LowHealth"] != 180 {
+		t.Errorf("%v: %d leaves, %v", err, loaded.Len(), loaded.TagCounts())
 	}
 }

@@ -1,6 +1,7 @@
 package destiny_test
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -281,12 +282,11 @@ func TestNilTree_DoesNothing(t *testing.T) {
 	var tree *destiny.Tree
 
 	NewGame(tree, 12, true).Tick() // Grow and Tick on a nil tree
-	if tree.Branch("x") != nil || tree.Fork() != nil || tree.Here() != nil || tree.Inline() != nil || tree.During(0, 9) != nil || tree.Only("x") != nil {
+	if tree.Branch("x") != nil || tree.Fork() != nil || tree.Here() != nil || tree.During(0, 9) != nil || tree.Only("x") != nil {
 		t.Error("a handle of a nil tree is not nil")
 	}
 	tree.Branch("x").Grow("Still nothing")
-	tree.Inline().Grow("Still nothing")
-	if tree.Len() != 0 || len(tree.Leaves()) != 0 || len(tree.Routes()) != 0 || tree.HasRoute("x") || len(tree.Find("x")) != 0 {
+	if tree.Len() != 0 || len(tree.Leaves()) != 0 || len(tree.Routes()) != 0 || len(tree.Counts()) != 0 || len(tree.TagCounts()) != 0 || tree.HasRoute("x") || len(tree.Find("x")) != 0 {
 		t.Error("a nil tree has leaves")
 	}
 	if got := tree.String(); got != "(empty tree)" {
@@ -323,7 +323,7 @@ func TestGrow_KeepsAStackDeeperThanTheBuffer(t *testing.T) {
 
 func pick[T any](tree *destiny.Tree, _ T) { tree.Grow("Picked") }
 
-type Chest[T any] struct{ item T }
+type Chest[T any] struct{ Item T }
 
 func (c *Chest[T]) open(tree *destiny.Tree) { tree.Grow("Opened") }
 
@@ -358,4 +358,77 @@ func TestTree_IsSafeForConcurrentUse(t *testing.T) {
 	}
 	// The fork was made in the root function, so it adds nothing; the closure that sync.WaitGroup runs is the branch.
 	wantRoutes(t, tree, "worker.Worked")
+}
+
+func TestCounts_HowOftenEachRouteAndEachTagGrew(t *testing.T) {
+	tree := destiny.NewTree()
+	hurt, healthy := NewGame(tree, 12, true), NewGame(tree, 50, true)
+	for range 3 {
+		hurt.Tick()
+	}
+	for range 2 {
+		healthy.Tick()
+	}
+
+	want := map[string]int{
+		"Game.Tick->EnemyAI.decide->EnemyAI.flee.LowHealth":  3,
+		"Game.Tick->EnemyAI.decide->EnemyAI.attack.Attacked": 2,
+		"Game.Tick->Loot.roll.RareDrop":                      5,
+	}
+	if got := tree.Counts(); !maps.Equal(got, want) {
+		t.Errorf("Counts() = %v, want %v", got, want)
+	}
+	// The keys are the routes of Routes.
+	if routes := tree.Routes(); len(routes) != len(want) {
+		t.Errorf("%d routes, and %d counts", len(routes), len(want))
+	}
+	if got, want := tree.TagCounts(), map[string]int{"LowHealth": 3, "Attacked": 2, "RareDrop": 5}; !maps.Equal(got, want) {
+		t.Errorf("TagCounts() = %v, want %v", got, want)
+	}
+	// A part of the tree is counted by cutting it first.
+	if got, want := tree.Only("EnemyAI.decide").Counts(), 2; len(got) != want {
+		t.Errorf("Only(...).Counts() has %d routes, want %d: %v", len(got), want, got)
+	}
+	if got := tree.During(0, 0).TagCounts(); !maps.Equal(got, map[string]int{"LowHealth": 1, "RareDrop": 1}) {
+		t.Errorf("During(0, 0).TagCounts() = %v", got)
+	}
+	if got := destiny.NewTree().Counts(); len(got) != 0 {
+		t.Errorf("an empty tree counts %v", got)
+	}
+}
+
+// Two call sites in one function are two paths with one route: they are counted together.
+func TestCounts_TwoCallSitesInOneFunctionAreOneRoute(t *testing.T) {
+	tree := destiny.NewTree()
+	twice := func() {
+		tree.Grow("Seen")
+		tree.Grow("Seen")
+	}
+	twice()
+	if got := tree.Counts(); len(got) != 1 || got[tree.Routes()[0]] != 2 {
+		t.Errorf("Counts() = %v", got)
+	}
+}
+
+// A room whose frame function calls a function that only organizes code.
+
+type Room struct{ fate *destiny.Tree }
+
+func (r *Room) step() {
+	fate := r.fate.Here()
+	r.play(fate)
+}
+
+func (r *Room) play(fate *destiny.Tree) { r.open(fate) }
+func (r *Room) open(fate *destiny.Tree) { fate.Grow("Opened") }
+
+// Every function between the frame function and Grow is in the route, also one that decides nothing. A test that names only the end
+// of a route does not mind.
+func TestRoute_HasEveryFunctionOnTheWay(t *testing.T) {
+	r := &Room{fate: destiny.NewTree()}
+	r.step()
+	wantRoutes(t, r.fate, "Room.step->Room.play->Room.open.Opened")
+	if !r.fate.HasRoute("Room.open.Opened") {
+		t.Error("the end of the route does not match")
+	}
 }

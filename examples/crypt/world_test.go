@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -425,6 +426,67 @@ func TestTheTapeOfAGameBringsBackAnyMomentOfIt(t *testing.T) {
 		t.Errorf("the orc died although nobody swung: %d kills", before.quest.kills)
 	}
 	t.Logf("%d steps, %d leaves, %d bytes on disk", played.steps, rec.Len(), size)
+}
+
+// What section 5.4 of destiny's AI_GUIDE.md says to do with a bot: record its games, count what happened in them, and go back into
+// one of them with nothing but its file.
+func TestGamesOfTheBotAreRecordedCountedAndPlayedAgain(t *testing.T) {
+	total := map[string]int{} // over all the games
+	var files [][]byte
+	var ends []*World
+	for seed := uint64(1); seed <= 5; seed++ {
+		w, tree := newWorldSeed(t, levelOne, seed)
+		var file bytes.Buffer
+		dump := func() {
+			if err := tree.Dump(&file); err != nil {
+				t.Fatal(err)
+			}
+		}
+		play(t, w, dump) // the bot plays; the tree is written out every second
+		dump()
+		rec, err := destiny.Load(bytes.NewReader(file.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for tag, n := range rec.TagCounts() {
+			total[tag] += n
+		}
+		files, ends = append(files, file.Bytes()), append(ends, w)
+	}
+
+	// What the counts of five games say: every orc died and every game was won, an orc was hit twice for each that died, and both
+	// kinds of loot dropped.
+	if total["Died"] != 15 || total["Escaped"] != 5 || total["Damaged"] != 2*total["Died"] || total["CommonDrop"] == 0 || total["RareDrop"] == 0 {
+		t.Errorf("five games of the bot: %v", total)
+	}
+
+	// Any of the games again, from its file alone: no bot decides anything, so it is the same game after the bot was changed.
+	for i, file := range files {
+		rec, err := destiny.Load(bytes.NewReader(file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		k := rec.Takes()[0]
+		again, tree := replay(t, k, k.Last+1)
+		if d := k.Diverged(tree); d != nil {
+			t.Fatalf("game %d left its recording in tick %d: missing %v, extra %v", i, d.Tick, d.Missing, d.Extra)
+		}
+		if again.steps != ends[i].steps || again.state != ends[i].state || again.player.pos != ends[i].player.pos {
+			t.Errorf("game %d ended %v after %d steps, its replay %v after %d", i, ends[i].state, ends[i].steps, again.state, again.steps)
+		}
+		// The bot holds its stick still for a few steps at a time, so the tape has far fewer entries than the game has steps.
+		entries := 0
+		for _, line := range bytes.Split(bytes.TrimSpace(file), []byte("\n")) {
+			var tj destiny.TreeJson
+			if err := json.Unmarshal(line, &tj); err != nil {
+				t.Fatal(err)
+			}
+			entries += len(tj.Inputs)
+		}
+		if entries > ends[i].steps/2 {
+			t.Errorf("game %d: %d entries on the tape for %d steps", i, entries, ends[i].steps)
+		}
+	}
 }
 
 func TestTheTreeDoesNotChangeTheGame(t *testing.T) {

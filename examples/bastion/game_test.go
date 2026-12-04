@@ -130,7 +130,7 @@ func TestTheBotWinsOnThePageAndTheGameIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // it was only read
 	recorded, err := destiny.Load(file)
 	if err != nil {
 		t.Fatal(err)

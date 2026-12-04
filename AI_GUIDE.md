@@ -1,7 +1,9 @@
 # github.com/rm4n0s/destiny — Guide for AI coding assistants
 
 Read this whole file before writing code that uses this package. Every rule below comes from a mistake that was made while
-building the two games in [`examples`](examples).
+building the two games in [`examples`](examples) and two larger games after them.
+
+This guide is for **v0.4.0**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
 
 ## 1. Mental model
 
@@ -12,7 +14,7 @@ building the two games in [`examples`](examples).
   `World.Step->Player.act->Player.swingSword->Orc.hurt.Damaged`.
 - One run grows many leaves. Their routes share their beginnings, so together they are a **tree**.
 - Tests assert **which paths the tree grew**: one path with `HasRoute`, or the whole shape with `Routes`.
-- A `*destiny.Tree` is a **handle**. `Here`, `Branch`, `Fork` and `Inline` return new handles that grow on the same tree but from a
+- A `*destiny.Tree` is a **handle**. `Here`, `Branch` and `Fork` return new handles that grow on the same tree but from a
   different place. Which handle you grow through decides the route.
 
 So: **pass the tree down as an argument, and grow a leaf in the function where the outcome happens.**
@@ -32,12 +34,13 @@ destiny.FromJson(tj TreeJson) *Tree             // rebuilds a logged tree
 (*Tree).Here() *Tree                            // handle whose routes continue with the calling function alone (R2)
 (*Tree).Branch(name string) *Tree               // handle in whose routes the calling function is called name (R5)
 (*Tree).Fork() *Tree                            // handle that continues this path in a goroutine or later (R6)
-(*Tree).Inline() *Tree                          // handle in whose routes the calling function is left out (R11, since v0.2.0)
 (*Tree).Tick() int                              // ends a frame; returns the number of the frame that starts (R8)
 
 // Reading (all read the whole tree, whichever handle they are called on)
 (*Tree).HasRoute(route string) bool             // did any leaf grow along this route? a part of a route is enough
 (*Tree).Routes() []string                       // each different route ONCE, in the order it first grew
+(*Tree).Counts() map[string]int                 // how often a leaf grew along each route of Routes() (since v0.4.0)
+(*Tree).TagCounts() map[string]int              // how often each tag grew, along whatever route (since v0.4.0)
 (*Tree).Find(route string) []*Leaf              // the leaves along a route, in the order they grew
 (*Tree).Only(route string) *Tree                // a copy with only the leaves along a route
 (*Tree).During(first, last int) *Tree           // a copy with only the leaves of these ticks, both included
@@ -76,9 +79,16 @@ type LeafJson   struct { Tag string; Path int; Tick int; Metadata map[string]any
 
 Errors are `*errors.Error` of `github.com/rm4n0s/errors`. Follow that package's own AI_GUIDE.md for them.
 
+A command reads a file that `Dump` wrote, without a line of code (since v0.4.0):
+
+```
+go run github.com/rm4n0s/destiny/cmd/destiny FILE [ROUTE]           # every leaf: its tick, its route, its metadata
+go run github.com/rm4n0s/destiny/cmd/destiny -counts FILE [ROUTE]   # how often each route grew, the most frequent first
+```
+
 ## 3. Rules
 
-### R1. Pass the tree down as an argument. Do not reach for a stored tree below a `Here`, `Branch`, `Fork` or `Inline`.
+### R1. Pass the tree down as an argument. Do not reach for a stored tree below a `Here`, `Branch` or `Fork`.
 
 The handle carries the names and the carried path. A function that grows through `w.fate` instead of the handle it was
 given loses them.
@@ -153,7 +163,12 @@ Consequences:
   give the closure a name with `Branch` (R5).
 - Renaming a function, or moving a decision into another function, changes the routes. Tests then fail. That is the
   purpose: the tests pin down the structure of the code.
-- A function that decides nothing and only organizes code is the exception: it calls `Inline` (R11).
+- A function that decides nothing and only organizes code is in the routes too. Nothing leaves it out (R11).
+- A helper that several causes share is in the route **after** its cause, which is what a test wants to name:
+  `Firefighter.breathe->Firefighter.fall.Down` and `Firefighter.scorch->Firefighter.fall.Down`.
+- A helper that tells the page an event **and** grows the leaf puts its own name at the end of every route
+  (`...->World.tell.Ignited`). Either accept that, everywhere, or keep the two calls apart in the function where the
+  outcome happens.
 - A method with a value receiver and a closure look alike in a route (`Enemy.decide`). Both read correctly.
 - Functions of the Go runtime and of package `sync` (`WaitGroup.Go`, `Once.Do`) never appear in a route.
 
@@ -193,7 +208,8 @@ func run(fate *destiny.Tree, n *node, o *Orc, w *World) bool {
   `w.fight(phase)`. Routes read `World.Step->Wave->World.fight...`.
 - Calling `Branch` twice in one function, on the handle it returned, nests the names: `fate.Branch("Guard").Branch("Chasing")`
   gives `Guard->Chasing`.
-- `Branch` at a place the tree has seen before allocates nothing, so calling it for every node in every frame is fine.
+- `Branch` at a place the tree has seen before allocates nothing, so calling it for every node of a behaviour tree in
+  every frame is fine. It is not free: see R12 before calling it for every tile of a map.
 
 ### R6. Use `Fork` to hand a path to a goroutine or to a later frame.
 
@@ -291,65 +307,63 @@ if w.steps%60 == 0 {
 side effect into the arguments of `Grow`. Both example games have a test that plays the same game with a tree and with
 a nil tree and compares the results. Write that test.
 
-### R11. Use `Inline` in a function that only organizes code.
+### R11. Every function on the way is in the route. Write tests that live with that.
 
-`Inline` exists since v0.2.0. With v0.1.0 in `go.mod` it does not compile: keep such code in the function it came from.
+There is no way to leave a function out of the routes. `Inline` did that in v0.2.0 and v0.3.0 and was **removed in
+v0.4.0**. Code that calls it does not compile: delete the line `fate = fate.Inline()`, and expect the name of that
+function in the routes below it.
 
-Every function between the frame function and the `Grow` line is in the route (R4). When you move code into a helper
-that decides nothing, the helper's name enters every route below it and tests fail although nothing changed.
-`Inline()` returns a handle in whose routes the calling function is left out.
+So when code is moved into a new function, or a function is renamed, routes change and tests fail although the game
+behaves as before. That is accepted. Keep it cheap:
+
+- **Assert the shortest route that tells the cause apart**, not the route from the frame function down:
+
+  ```go
+  tree.HasRoute("Fire.spread->Tile.ignite.Ignited")              // survives a new function above Fire.spread
+  tree.HasRoute("World.Step->Fire.spread->Tile.ignite.Ignited")  // fails when Step calls World.burn, which calls Fire.spread
+  ```
+
+  In one game, moving the body of the frame function into a helper failed 32 tests. Each of them named its routes from
+  the frame function; the tests that named the end of a route did not notice.
+- A comparison of whole routes (`Routes()`, also on `Only(...)`) holds the route from the root, so it fails when a
+  function is added above. Keep such comparisons for the places where "and nothing else happened" is the point.
+- When a test fails after you moved code, **check the state it asserts beside the route** first. If the state is as
+  before, the game is as before: read the new routes that the test prints, check that they say the same story, and put
+  them in the test. Do not undo the refactoring to keep a route.
+- Do not move a decision to make a route shorter, and do not grow through a stored tree to skip a function (R1).
+- A function whose name must not matter gets a fixed name with `Branch` (R5).
+
+### R12. `Here`, `Branch` and `Fork` walk the call stack every time. Keep them out of hot loops.
+
+Each call costs 0.3 to 0.7 µs on a tree that records, whether a leaf grows afterwards or not (on a nil tree: a nil
+check). Once per entity per frame is nothing. Once per tile of a map per frame is not: in one game, handles that were
+made for every heated tile and every person in every step, before a check that almost always returned at once, were
+more than half the time of a recorded step.
 
 ```go
-func (w *World) Step(in []Input) {
-    fate := w.fate.Here()
-    defer w.fate.Tick()
-    w.play(fate, in)
-}
-
-func (w *World) play(fate *destiny.Tree, in []Input) {
-    fate = fate.Inline()                // first line: play is not in the routes
-    for i, t := range w.thieves {
-        t.act(fate, in[i])              // pass the new handle down (R1)
+// WRONG: a handle for every tile in every frame, used for one tile in a thousand
+func (t *Tile) update(fate *destiny.Tree, w *World) {
+    fate = fate.Branch(t.kind.String())
+    if t.heat < hissHeat {
+        return
     }
+    ...
 }
-// World.Step->Thief.act->Thief.use.Stolen      (without Inline: World.Step->World.play->Thief.act->...)
-```
 
-Use it in:
-
-- the body of a frame function that was moved into its own function, a loop over entities, a wrapper;
-- a closure that captured the handle, in place of a route that reads `Outer.func1`: `fate := fate.Inline()` as its
-  first line. A function that was **not given the handle** (a `forEach` that only calls back) cannot be left out;
-- the function that a goroutine runs, on the fork it was given (R6);
-- a helper that does bookkeeping and grows the leaf **of its caller**:
-
-```go
-func (w *World) tell(fate *destiny.Tree, kind EventKind, tag string, kv ...any) {
-    fate = fate.Inline()
-    w.events = append(w.events, Event{Kind: kind})
-    fate.Grow(tag, kv...)               // the route ends in the function that called tell
+// RIGHT: the cheap check first, the handle only where something can grow
+func (t *Tile) update(fate *destiny.Tree, w *World) {
+    if t.heat < hissHeat {
+        return
+    }
+    fate = fate.Branch(t.kind.String())
+    ...
 }
 ```
 
-Do **not** use it:
-
-- in a function where a decision is made. `EnemyAI.flee`, `Door.unlock`, `Guard.look` belong in the routes: they are
-  what the tests are about;
-- to make a failing test pass, or to make routes shorter. When a test fails after a refactoring, ask first whether the
-  function you added decides something. If it does, the routes changed for a reason: update the tests and the list of
-  routes of the project. Only if it does not, add `Inline`;
-- in the frame function (that is `Here`, R2), or to give something a name (that is `Branch`, R5). One of the three per
-  function.
-
-Rules of use:
-
-- Call it **before anything else** in the function and **reassign** the handle: `fate = fate.Inline()`. Code that goes
-  on with the handle it was given, or with a stored tree (R1), still has the function in its routes.
-- Add it **in the same commit** that moves the code. The routes, and the tests, then stay exactly as they were. That
-  they do is the check that the function decides nothing.
-- A leaf grown in the function itself, through the new handle, reads as grown in the caller.
-- It does not help with a **renamed** function. A function whose name must not matter gets a fixed name with `Branch`.
-- On a nil tree it returns nil, like `Here`, `Branch` and `Fork`.
+- `Grow` walks the stack too (1.3 µs and more), but only when something happened.
+- A `Fork` that is stored for later is made when the thing starts (a barrel begins to hiss), not in every frame while
+  it waits.
+- When a recorded step seems slow, profile it: `runtime.Callers` at the top means handles in a loop.
 
 ## 4. Testing with a tree (the reason this package exists)
 
@@ -407,6 +421,16 @@ if opened.Tick != completed.Tick+doorDelay { ... }
 idle := tree.Find("Orc.think->Root->Idle.Succeeded") // 3 orcs x 10 frames = 30 leaves
 seen[l.Metadata["orc"]]++
 ```
+
+**How often everything happened**: `Counts` by route, `TagCounts` by tag. On a part of the tree: cut it first.
+
+```go
+tree.TagCounts()                          // map[Damaged:6 Died:3 Escaped:1 ...]
+tree.Counts()                             // the same by route: the cause is in the key
+tree.Only("Barrel.explode").TagCounts()   // what the explosions did
+```
+
+A count over a whole game finds what no assertion asks about, because the game ended well all the same: section 5.4.
 
 **The order of a story**: walk `Leaves()` and keep the tags that matter.
 
@@ -500,6 +524,13 @@ if err := tree.Dump(file); err != nil { ... }       // leaves and tape, one line
   not recorded and the replay goes another way. A function, a channel or a NaN is refused: `Dump` returns an error with
   the tag `TagTapeEncodeFailed` (after writing the rest), and so does the read of that take or tick.
 - Passing a slice that the game reuses is fine: the value is copied at once.
+- Inputs of ticks that follow each other are stored once **when they are equal as JSON**. A held key costs nothing. A
+  stick, or the direction that a bot works out, differs in its last decimals in every tick and is a new entry in every
+  tick. **Round such numbers to two decimals where the page or the bot makes the input, before the rules get it**, so
+  that the rules and the tape see the same value: `math.Round(v*100) / 100`. Measured: 85 bytes a tick became 26 in
+  `examples/crypt`, and 8.4 KB a second became 2.9 in a larger game. Never round only what goes on the tape.
+- A file compresses well: give `Dump` a `gzip.Writer` (17 times smaller in `examples/crypt`), call its `Flush` after
+  each `Dump` and its `Close` at the end, and give `Load` a `gzip.Reader`.
 - Record the **inputs of the rules**, not what the device reported: after the page turned keys and sticks into an
   `Input`. Everything else the rules read must come from the start value or be derived (a seeded random source, a fixed
   time step). Never read the clock or an unseeded random source in the rules.
@@ -578,6 +609,79 @@ if !slices.Equal(got, want) {
   `ToJson` or `json.Marshal` yourself. Unmarshal the logged object into `destiny.TreeJson` and rebuild it with
   `destiny.FromJson`.
 
+### 5.4 Bots: record their games, count them, and play them again
+
+A bot that plays whole games is the cheapest tester a game has. Give every game it plays a tree, write the tree to a
+file as a real game does, and use the file in three ways. `TestGamesOfTheBotAreRecordedCountedAndPlayedAgain` in
+`examples/crypt/world_test.go` does all of it and passes.
+
+**Record.** The bot's game is recorded like a player's: the same `Start`, the same `Input`, a `Dump` every second.
+
+```go
+total := map[string]int{}                           // over all the games
+for seed := uint64(1); seed <= 5; seed++ {
+    w, tree := newWorldSeed(t, level, seed)
+    var file bytes.Buffer                           // or a file in t.TempDir(), kept when the game went wrong
+    for w.state == Playing && w.steps < limit {     // a limit: a bot that is stuck must fail the test, not hang it
+        w.Step(bot(w))
+        if w.steps%60 == 0 {
+            if err := tree.Dump(&file); err != nil { t.Fatal(err) }
+        }
+    }
+    if err := tree.Dump(&file); err != nil { t.Fatal(err) }
+
+    rec, err := destiny.Load(bytes.NewReader(file.Bytes()))
+    if err != nil { t.Fatal(err) }
+    for tag, n := range rec.TagCounts() {
+        total[tag] += n
+    }
+    ...
+}
+t.Logf("%v", total)
+```
+
+**Count.** Read the totals of several games, alone and with several bots, **even when every game ended well**. In two
+games these numbers found faults that every test had passed:
+
+| The counts said | It was |
+|---|---|
+| `Opened 336`, `Closed 318` | two players that used one door in the same step opened and closed it; two bots did it again and again |
+| `Calmed 42`, `Scared 39` | a person beside a fire could not be led away: a fault of the rules |
+| `Taken 25`, `Dropped 25`; `HandsFull 41` | a bot that was stuck and tried the same thing again |
+| `Spotted 96`, `Caught 82` | being seen meant being caught: nothing to play |
+| no `Scared`, no `Extinguished` at all | the fire did not matter: the game was over before it reached anybody |
+
+Look for a pair of opposite tags in the hundreds, a refusal in the dozens, a tag that never grows, and two tags that
+are always equal. Then find the place with the ticks: `rec.Find("Door.toggle.Closed")[100].Tick`, or the command of
+section 2.
+
+**Play it again.** Go back into the game with nothing but the file, as in 5.2: no bot decides anything.
+
+```go
+down := rec.Find("Firefighter.breathe.Down")[0]
+take := rec.TakeAt(down.Tick)
+for _, back := range []int{900, 600, 300, 60} {     // 15 s, 10 s, 5 s and 1 s before
+    w, tree := replay(t, take, down.Tick-back)      // ReadStart, a new world, ReadInput and Step up to that tick
+    if d := take.Diverged(tree); d != nil { t.Fatal(d) }
+    t.Logf("%d steps before: at %v with %v of air, holding %v", back, w.crew[0].pos, w.crew[0].air, w.crew[0].holds)
+}
+```
+
+- **Why record a bot that could simply play again?** Because the bot is what you change next. After you fixed the bot,
+  it plays another game, and the one that went wrong is gone. The tape holds the inputs, so the old game plays on the
+  new bot's code, for as long as the **rules** are the same.
+- It is also the check that the rules are deterministic: play the whole take and compare. `Diverged` must be nil, and
+  the end must be the same (a hash of the state, or the fields that matter). Do this in a test for every level.
+- From a moment before the leaf, step on with **other inputs** than the recording has, and assert that the leaf does
+  not grow (the barrel is cooled, the door stays shut). That is a test of the rule that needed no setup by hand.
+- State that a test sets by hand (`w.player.hp = 1`) is not on the tape. A game that is to be replayed is played from
+  its start by inputs: a bot, or a script of inputs.
+- A bot's directions are numbers with many decimals: round them (5.1), in the bot.
+- Give the rules a number that goes up when a rule changes, put it in the start value, and refuse a replay of a
+  recording with another number. Otherwise an old file only "diverges", somewhere.
+- Do not commit recordings. A test that needs one records it itself, in the same test.
+- A person's session is recorded in the same way and is worth more: it holds what no bot would do.
+
 ## 6. Checklist before you finish
 
 - [ ] The tree lives in one field and is read in one place: the frame function, which starts with `fate := w.fate.Here()`.
@@ -587,13 +691,17 @@ if !slices.Equal(got, want) {
 - [ ] Refusals grow leaves too (`NotReady`, `Occupied`, `TooPoor`).
 - [ ] Metadata is passed in one call as `"key", value` pairs of plain values, never pointers to game objects.
 - [ ] A function that runs named nodes or states starts with `fate = fate.Branch(name)` and grows the node's result itself.
-- [ ] A function that only organizes code starts with `fate = fate.Inline()`. No function that decides something does.
+- [ ] No code calls `Inline` (removed in v0.4.0). Tests name the shortest route that tells the cause apart.
+- [ ] No `Here`, `Branch` or `Fork` runs for every tile or every particle in every frame before a cheap check.
 - [ ] Work handed to a goroutine gets `fate.Fork()`, called in the parent. Events and timers store a fork, and their
       handlers call `.Here()` on it.
 - [ ] `Tick` is called once per frame, at the end of the frame function.
 - [ ] The real game leaves the tree nil, or dumps it regularly. There is no `if fate != nil` around `Grow`.
 - [ ] A game that records calls `Start` where the world is made and `Input` first in every tick, with values of
       exported fields. A test plays a recording again from its tape and checks `Diverged`.
+- [ ] Sticks and bot directions are rounded to two decimals before the rules and the tape get them.
+- [ ] A game with a bot has a test that records the bot's games, logs `TagCounts` of them, and plays each again from
+      its tape to the same end. You read the counts.
 - [ ] A test plays the same game with a tree and with a nil tree and compares the results.
 - [ ] Tests compare whole shapes (`Routes()` on `Only`/`During`), print the tree on failure, and pair every
       "did not happen" with a check that the names are right.

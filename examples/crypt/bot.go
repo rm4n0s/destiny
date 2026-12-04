@@ -26,11 +26,13 @@ func bot(w *World) Input {
 	return Input{Move: towards(w.player.pos, target.pos), Attack: d <= swordReach-0.2 && w.player.cooldown == 0}
 }
 
-// towards is the direction from one point of the floor to another, or nothing when they are almost the same.
+// towards is the direction from one point of the floor to another, or nothing when they are almost the same. It has two decimals,
+// as a stick that the page rounds would have: a direction that differs in its fifteenth decimal in every step is a new entry on the
+// tape in every step, and one that stays the same for a few steps is one entry.
 func towards(from, to vecmath.Vec3) vecmath.Vec3 {
 	d := to.Sub(from)
 	if l := math.Hypot(d.X, d.Z); l > 0.05 {
-		return vecmath.Vec3{X: d.X / l, Z: d.Z / l}
+		return vecmath.Vec3{X: math.Round(d.X/l*100) / 100, Z: math.Round(d.Z/l*100) / 100}
 	}
 	return vecmath.Vec3{}
 }
