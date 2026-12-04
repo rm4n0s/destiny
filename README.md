@@ -93,7 +93,7 @@ func TestASwingThatKillsStartsAChain(t *testing.T) {
 
 A route is the functions from the root of the tree to the leaf, joined by `->`, then `.` and the tag. `HasRoute` accepts a part of a route, as long as it does not cut a name in two. `Ends` compares the ends of the routes with those that are expected: it returns the ends that no route has and the routes that have none of them, and does not mind what stands above an end. `Routes` lists each different whole route once, in the order it first grew. `Only(route)` and `During(firstTick, lastTick)` give a part of the tree; `Find(route)` gives the leaves, with their metadata and the tick they grew in.
 
-Assert the state of the game first, and a route where two causes end in the same state. Tests that name whole routes fail when code is moved, although the game is as before.
+Test every route: the whole route, every value in the metadata of its leaf, and the state of the game afterwards. The [guide](AI_GUIDE.md) has a ledger for the test package that fails the run when a route grew that no test asserted. Tests that name whole routes fail when code is moved, although the game is as before; they are then updated.
 
 ### Name the parts that the call stack cannot tell apart
 
@@ -110,7 +110,7 @@ func run(fate *destiny.Tree, n *node, o *Orc, w *World) bool {
 
 The same works for the states of a state machine: `fate.Branch(w.phase.String())`.
 
-Every function between the frame function and `Grow` is in the route, also one that only organizes code. Moving code into a new function changes the routes below it, so a test names the shortest part of a route that tells the cause apart: `Orc.hurt->Orc.die.Died` does not mind what is above `Orc.hurt`. (`Inline`, which left a function out in v0.2.0 and v0.3.0, was removed in v0.4.0.)
+Every function between the frame function and `Grow` is in the route, also one that only organizes code. Moving code into a new function changes the routes below it, and the tests that name those routes are updated. (`Inline`, which left a function out in v0.2.0 and v0.3.0, was removed in v0.4.0.)
 
 ### Count what happened
 

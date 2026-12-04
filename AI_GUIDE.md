@@ -4,7 +4,7 @@ Read this whole file before writing code that uses this package. Every rule belo
 building the two games in [`examples`](examples) and three larger games after them, one of which was built a second time without
 this package to compare.
 
-This guide is for **v0.6.0**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
+This guide is for **v0.6.1**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
 
 ## 1. Mental model
 
@@ -14,26 +14,30 @@ This guide is for **v0.6.0**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R1
 - A **route** is that stack as text, from the root of the tree to the leaf, then the tag:
   `World.Step->Player.act->Player.swingSword->Orc.hurt.Damaged`.
 - One run grows many leaves. Their routes share their beginnings, so together they are a **tree**.
-- Reading the tree says **what happened, how often, by which cause, and what came of it**.
+- Tests assert **the path the tree grew, the values on its leaf, and the state of the game**. Reading the tree of
+  whole games says what happened, how often, by which cause, and what came of it.
 - A `*destiny.Tree` is a **handle**. `Here`, `Branch` and `Fork` return new handles that grow on the same tree but from a
   different place. Which handle you grow through decides the route.
 
 So: **pass the tree down as an argument, and grow a leaf in the function where the outcome happens.**
 
-### What it is good for, best first
+### What to do with it: all of this
 
-1. **Watching whole games.** Bots play, and the tree counts. In every game this found the faults that mattered, in games
-   that ended well and with every test passing (4.1).
-2. **Saying why.** A route names the cause of an outcome, the metadata who and where (4.2).
-3. **Tests of one rule.** They assert the state. A route goes into a test where two causes end in the same state (4.3).
+1. **Test every route.** Every route that the game can take has a test. The test asserts the **whole route**, **every
+   value** in the metadata of its leaf, and **the state** of the game afterwards. A leaf carries the parameters that the
+   decision was made from and its result (R7), so that a test can check them. Section 4.3.
+2. **Watch whole games.** Bots play, the tree counts, and the counts are tests too. Every route that a bot's game takes
+   has a test of its own as well. Section 4.1.
+3. **Ask why** when a count is odd. Section 4.2.
 
-**Do not turn every route into a test.** A test that names a route from the frame function down fails when code moves:
-in one game 34 of 102 tests failed with no fault after the body of one function was moved. The same game built without
-this package had tests that noticed a changed rule about as often (20 of 25 against 23), and none of them broke.
+**Do not economize on tests.** The owner of this package wants every route, every parameter and every result tested,
+and does not mind how much work that is. Write the test for the route that seems too small to matter. When code is
+moved and routes change, many tests fail with no fault in the game: update them (R11). That work is accepted too.
 
-**Nobody asks the tree unprompted.** In every one of these games the counts were read once, when the plan said so, and
-faults that one line would have shown lay there until somebody looked. So **make the questions tests that fail by
-themselves** (4.1).
+**Make it mechanical.** Nobody tests everything unprompted: in every game built with this package, routes without a test
+and counts that nobody had read lay there until somebody looked. So the test package keeps a **ledger** that fails the
+whole run when a route grew that no test asserted (4.3), and the counts of the bots' games are tests that fail by
+themselves (4.1).
 
 ## 2. Complete API
 
@@ -328,6 +332,17 @@ fate.Grow("Damaged", "orc", o.id, "hp", o.hp)
 - After `Load` or `FromJson`, numbers in the metadata are `float64`, not `int`.
 - Every leaf about one thing carries the ID of that thing under the same key (`"orc", o.id`), also where the tag seems
   to say enough. `Where("orc", 3)` then follows one orc through a whole game (section 4).
+- **A leaf carries the parameters of the decision and its result**: what the function was given that decided the
+  outcome, and the numbers that came out of it.
+
+  ```go
+  // WRONG: a test can see that something was damaged, and nothing more.
+  fate.Grow("Damaged")
+  // RIGHT: who, by how much, from where, and what is left. A test asserts each of them (4.3).
+  fate.Grow("Damaged", "orc", o.id, "by", weapon.kind, "damage", damage, "hp", o.hp)
+  ```
+
+  A value that is different in every frame (a position, a time) belongs here too; the test states the one it expects.
 
 ### R8. Call `Tick` once per frame, at the end of the frame function, on the stored tree.
 
@@ -375,24 +390,21 @@ v0.4.0**. Code that calls it does not compile: delete the line `fate = fate.Inli
 function in the routes below it.
 
 So when code is moved into a new function, or a function is renamed, routes change and tests fail although the game
-behaves as before. That is accepted. Keep it cheap:
+behaves as before. **That is accepted, and so is the work of updating the tests.** A test asserts the whole route, from
+the frame function to the tag (4.3): it then says the whole way that led to the outcome, and exactly one route fits it.
 
-- **Assert the shortest route that tells the cause apart**, not the route from the frame function down:
+```go
+grew(t, tree, "World.Step->Fire.spread->Tile.ignite.Ignited", "col", 4, "row", 2) // the whole route, and every value
+```
 
-  ```go
-  tree.HasRoute("Fire.spread->Tile.ignite.Ignited")              // survives a new function above Fire.spread
-  tree.HasRoute("World.Step->Fire.spread->Tile.ignite.Ignited")  // fails when Step calls World.burn, which calls Fire.spread
-  ```
+In one game, moving the body of the frame function into a helper failed 34 of 102 tests. When that happens:
 
-  In one game, moving the body of the frame function into a helper failed 32 tests. Each of them named its routes from
-  the frame function; the tests that named the end of a route did not notice.
-- A comparison of whole routes (`Routes()`, also on `Only(...)`) holds the route from the root, so it fails when a
-  function is added above. For "these ways and no others" compare the ends of the routes with `Ends` (4.3), which does
-  not look at what stands above.
-- When a test fails after you moved code, **check the state it asserts beside the route** first. If the state is as
-  before, the game is as before: read the new routes that the test prints, check that they say the same story, and put
-  them in the test. Do not undo the refactoring to keep a route.
-- Do not move a decision to make a route shorter, and do not grow through a stored tree to skip a function (R1).
+- **Check the state that the failing tests assert beside the route** first. If the state is as before, the game is as
+  before.
+- Read the new routes that the tests print, check that they tell the same story with the new function in it, and put
+  them in the tests. Change every test: do not shorten a route so that it fails less often.
+- Do not undo the refactoring to keep a route, do not move a decision to make a route shorter, and do not grow through
+  a stored tree to skip a function (R1).
 - A function whose name must not matter gets a fixed name with `Branch` (R5).
 
 ### R12. `Here`, `Branch` and `Fork` walk the call stack every time. Count the calls of a frame.
@@ -520,6 +532,8 @@ for tag, n := range all.Tagged("HandsFull", "NothingInReach", "InTheWay").TagCou
   bot with its inputs spoilt (it never sneaks; one second in five it keeps doing what it did) is enough.
 - **Play with every number of players.** In one game the last level could not be won reliably by three, and the tests
   played it with one and two.
+- **Every route that a bot's game takes has a test of its own.** Give the tree of the bots' games to `watch` (4.3): the
+  ledger then fails the run for every route that only a bot found, until a test asserts it.
 - The command asks the same questions of files without a line of code (section 2).
 
 ### 4.2 Why did it happen?
@@ -565,11 +579,109 @@ values as JSON, so the same line works on a live tree (`3` is an `int`) and on a
 `Filter` function you compare yourself: read numbers of a loaded tree as `float64`. A filter returns a tree without
 takes: ask `Sequels` of the tree that recorded or loaded.
 
-### 4.3 Tests of one rule
+### 4.3 Tests of the rules: every route, every parameter, every result
+
+**Every route that the game can take has a test, and the test asserts three things:**
+
+1. **the whole route**, from the frame function to the tag;
+2. **every value in the metadata** of the leaf: the parameters of the decision and its result (R7);
+3. **the state of the game** afterwards: where the thing is, how much is left, who holds what. A leaf says that something
+   happened, not that the game is right.
 
 ```go
+func TestASwingThatKills(t *testing.T) {
+    w, tree := newWorld(t, levelOne)
+    o := w.orcs[0]
+    o.hp = swordDamage
+    putPlayer(w, o, 1.5)
+
+    w.Step(Input{Attack: true})
+
+    const swing = "World.Step->Player.act->Player.swingSword->"
+    grew(t, tree, swing+"Orc.hurt.Damaged", "orc", o.id, "by", "sword", "damage", swordDamage, "hp", 0)
+    grew(t, tree, swing+"Orc.hurt->Orc.die.Died", "orc", o.id, "col", 7, "row", 3)
+    grew(t, tree, swing+"Orc.hurt->Orc.die->Loot.drop.CommonDrop", "orc", o.id, "item", "coin", "roll", 62)
+    grew(t, tree, swing+"Orc.hurt->Orc.die->Quest.onKill.Advanced", "kills", 1, "needed", 3)
+    if o.hp != 0 || !o.dead || len(w.loot) != 1 || w.loot[0].pos != o.pos || w.quest.kills != 1 {
+        t.Errorf("the orc has %d hp, dead %v, loot %v, kills %d", o.hp, o.dead, w.loot, w.quest.kills)
+    }
+    if got := len(tree.Routes()); got != 4 { // and nothing else happened
+        t.Errorf("%d routes:\n%s", got, tree)
+    }
+}
+```
+
+**The ledger: no route without a test.** These helpers go into the test package of the rules. `grew` asserts one leaf
+and notes that its route has a test. `watch` notes every route that grows on a tree. `TestMain` fails the run when a
+route grew that no test asserted, or when a tag of the rules grew in no test at all. This code was run as it stands.
+
+```go
+// ledger knows which routes and tags grew in the tests of this package, and which routes a test asserted.
+var ledger = struct {
+    sync.Mutex
+    grew, tested, tags map[string]bool
+}{grew: map[string]bool{}, tested: map[string]bool{}, tags: map[string]bool{}}
+
+// watch notes what grows on a tree until the test ends: every route that grew needs a test.
+func watch(t *testing.T, tree *destiny.Tree) {
+    t.Cleanup(func() {
+        ledger.Lock()
+        defer ledger.Unlock()
+        for _, route := range tree.Routes() {
+            ledger.grew[route] = true
+        }
+        for tag := range tree.TagCounts() {
+            ledger.tags[tag] = true
+        }
+    })
+}
+
+// grew asserts that a leaf grew along exactly this route with exactly this metadata, and notes that the route has a test.
+func grew(t *testing.T, tree *destiny.Tree, route string, metadata ...any) {
+    t.Helper()
+    want := map[string]any{}
+    for i := 0; i+1 < len(metadata); i += 2 {
+        want[metadata[i].(string)] = metadata[i+1]
+    }
+    ledger.Lock()
+    ledger.tested[route] = true
+    ledger.Unlock()
+    for _, l := range tree.Find(route) {
+        if l.Route() == route && (len(want) == 0 && len(l.Metadata) == 0 || reflect.DeepEqual(l.Metadata, want)) {
+            return
+        }
+    }
+    t.Errorf("no leaf %s with %v:\n%s", route, want, tree)
+}
+
+// TestMain fails the package when a route grew that no test asserted, or when a tag of the rules grew in no test. It
+// looks only when all the tests ran and passed.
+func TestMain(m *testing.M) {
+    code := m.Run()
+    if code == 0 && flag.Lookup("test.run").Value.String() == "" {
+        var gaps []string
+        for route := range ledger.grew {
+            if !ledger.tested[route] {
+                gaps = append(gaps, "no test asserts the route "+route)
+            }
+        }
+        for _, tag := range sim.Tags { // every tag that the rules can grow, kept beside them
+            if !ledger.tags[tag] {
+                gaps = append(gaps, "no test grows "+tag)
+            }
+        }
+        slices.Sort(gaps)
+        for _, gap := range gaps {
+            fmt.Fprintln(os.Stderr, gap)
+            code = 1
+        }
+    }
+    os.Exit(code)
+}
+
 func newWorld(t *testing.T, level string) (*World, *destiny.Tree) {
     tree := destiny.NewTree()
+    watch(t, tree) // every tree of every test, the trees of the bots' games too
     w, err := NewWorld(level, tree, 1)
     if err != nil {
         t.Fatal(err)
@@ -578,48 +690,49 @@ func newWorld(t *testing.T, level string) (*World, *destiny.Tree) {
 }
 ```
 
-**Assert the state first.** A leaf says that something happened, not that its numbers are right: check where the thing
-lies, how much is left, who holds what. A test that checks only state is not worse for it, and nothing breaks it but a
-change of the game.
-
-**Add a route where the cause matters**: where two causes end in the same state. Name the shortest end that tells them
-apart (R11), with its tag.
-
-```go
-w.Step(Input{Attack: true})
-if o.hp != 0 || !tree.HasRoute("Player.swingSword->Orc.hurt->Orc.die.Died") { // not by the trap, and not by the fall
-    t.Errorf("the orc has %d hp:\n%s", o.hp, tree)
-}
+```
+no test asserts the route World.Step->Fire.embers->Ember.land->Tile.ignite.Ignited
+no test grows HoseInDoor
+FAIL
 ```
 
-**These ways and no others**: cut the tree with `Only`, then compare the ends of its routes with `Ends`. What stands
-above an end does not matter, so a function that is added there breaks nothing.
+- `grew` wants the **whole route** and **all** the metadata: a key that the leaf has and the test does not name fails it,
+  and so does a value that differs. Numbers are compared with their type (`7` is not `7.0`): a live tree holds what
+  `Grow` was given, a loaded tree holds `float64`.
+- **Watch the trees of the bots' games** (4.1) too. A bot takes routes that no hand-written test thought of, and the
+  ledger then asks for a test of each.
+- The ledger is the only package-level variable that a test package needs. It is written under its lock.
+- Never make the ledger pass by taking a route off it: no `tested[route] = true` without an assertion, no `watch` left
+  out, no tag removed from the list. Write the test.
+- Run one test alone (`-run`) while you work: the ledger looks only when all the tests ran.
 
-```go
-// wantEnds checks a part of a tree: its routes end like these, and there are no others.
-func wantEnds(t *testing.T, tree *destiny.Tree, ends ...string) {
-    t.Helper()
-    if missing, extra := tree.Ends(ends...); len(missing)+len(extra) > 0 {
-        t.Errorf("routes:\n  missing %q\n  extra   %q\ntree:\n%s", missing, extra, tree)
-    }
-}
+**The kinds of tests. Write every one that the game gives a reason for:**
 
-wantEnds(t, tree.Only("Player.swingSword"),
-    "Player.swingSword->Orc.hurt.Damaged",
-    "Orc.hurt->Orc.die.Died",
-    "Orc.die->Loot.drop.CommonDrop",
-    "Orc.die->Quest.onKill.Advanced",
-)
-```
+| Kind | It asserts |
+|---|---|
+| **An outcome** | its whole route, all its metadata, the state (above). One test for every route |
+| **Each cause of an outcome** | the same tag by another way is another route and another test: `Ignited` by spread, by an ember, by the gas, by an explosion |
+| **A refusal** | the leaf of the refusal with its parameters, and that the state did **not** change |
+| **Every branch of a decision** | a table: one row for each side of each `if`, with values at the edge (`hp == limit`, `limit-1`, `limit+1`) and the route and metadata of each row |
+| **These routes and no others** | `tree.Only(part).Routes()` against the whole list, or its length after every route was asserted with `grew` |
+| **It did not happen** | `!tree.HasRoute(x)` together with a route of the same test that did happen, so that the names are known to be right |
+| **Timing** | the ticks of two leaves: `opened.Tick == completed.Tick+doorDelay` |
+| **How often, and for whom** | `len(tree.Find(route))`, and the metadata of each of its leaves: 3 orcs in 10 frames are 30 leaves, 10 for each orc |
+| **Order** | the tags of `tree.Tagged(...).Leaves()` in the order they grew |
+| **A chain of causes over frames** (`Fork`) | the route of the last leaf holds the whole chain: `...->Barrel.heatUp->Barrel.explode->Barrel.heatUp->Barrel.explode.Exploded` |
+| **What came of it** | `tree.Sequels(from, key, to...)` in a scene that was set up for it, with the ticks between |
+| **Events and leaves agree** | every event that `Step` returns has its leaf in that tick (`tree.During(step, step)`), in a long wild game |
+| **The tree only observes** | the same game with a tree and with a nil tree ends in the same state (a hash) |
+| **A replay** | a recorded game played again from its tape: `Diverged` is nil and the end is the same (5.2) |
+| **A moment** | back to a tick before a leaf, other inputs, and the leaf does not grow (5.4) |
+| **Whole games of bots** | counts, `Never`, `SequelCounts`, for every bot and every number of players (4.1) |
 
-`Routes()` compares whole routes, from the root. Use it only where the root is the point.
-
-**A decision table**: one row per situation, the ends of the tree of one frame per row.
+**A decision table**: one row per situation, the routes of one frame per row.
 
 ```go
 {"hurt it flees, even in reach", orcHurtBelow - 1, orcReach - 0.2, []string{
-    "Flee->IsHurt.Succeeded",
-    "Flee->RunAway.Succeeded",
+    root + "Flee->IsHurt.Succeeded",
+    root + "Flee->RunAway.Succeeded",
 }},
 ```
 
@@ -636,6 +749,9 @@ if opened.Tick != completed.Tick+doorDelay { ... }
 idle := tree.Find("Orc.think->Root->Idle.Succeeded") // 3 orcs x 10 frames = 30 leaves
 seen[l.Metadata["orc"]]++
 ```
+
+`Ends` compares only the ends of routes. Use it outside the tests of the rules, where the way to the rules is not the
+point: in a test of a page that plays a few steps of a world.
 
 ### 4.4 A game that already exists
 
@@ -684,7 +800,7 @@ Route format, exactly:
 Mistakes to avoid in tests:
 
 - **A check that something did not happen passes for a wrong name too.** `!tree.HasRoute("Dor.update")` is always true.
-  Either compare the ends of all its routes with `Ends` (preferred), or add a positive check that uses the same names:
+  Either compare all its routes with `Routes()` (preferred), or add a positive check that uses the same names:
 
   ```go
   if tree.HasRoute("Door") { t.Error("the door moved") }
@@ -930,7 +1046,7 @@ for _, back := range []int{900, 600, 300, 60} {     // 15 s, 10 s, 5 s and 1 s b
 - [ ] Refusals grow leaves too (`NotReady`, `Occupied`, `TooPoor`).
 - [ ] Metadata is passed in one call as `"key", value` pairs of plain values, never pointers to game objects.
 - [ ] A function that runs named nodes or states starts with `fate = fate.Branch(name)` and grows the node's result itself.
-- [ ] No code calls `Inline` (removed in v0.4.0). Tests name the shortest route that tells the cause apart.
+- [ ] No code calls `Inline` (removed in v0.4.0).
 - [ ] No `Here`, `Branch` or `Fork` runs for every tile or every particle in every frame before a cheap check.
 - [ ] Work handed to a goroutine gets `fate.Fork()`, called in the parent. Events and timers store a fork, and their
       handlers call `.Here()` on it.
@@ -945,6 +1061,11 @@ for _, back := range []int{900, 600, 300, 60} {     // 15 s, 10 s, 5 s and 1 s b
       by itself when an outcome never happens (`Never`) or always ends the same way (`SequelCounts`) (4.1).
 - [ ] Leaves carry the ID of what they are about in their metadata (`"orc", o.id`), so that `Where` can follow one thing.
 - [ ] A test plays the same game with a tree and with a nil tree and compares the results.
-- [ ] Tests assert the state, and a route only where the cause matters. They compare the ends of routes (`Ends` on
-      `Only`/`During`), print the tree on failure, and pair every "did not happen" with a check that the names are right.
+- [ ] **Every route that the game can take has a test** that asserts the whole route, every value of its metadata and
+      the state afterwards. The test package has the ledger of 4.3, every tree is watched (the bots' too), and
+      `go test` passes with it: no route without a test, no tag that no test grows.
+- [ ] Every leaf carries the parameters of its decision and its result in its metadata (R7).
+- [ ] Every cause of an outcome, every refusal and every side of every decision has its own test, with values at the
+      edge. The table of kinds in 4.3 was gone through, and no kind was left out to save work.
+- [ ] Tests print the tree on failure, and pair every "did not happen" with a check that the names are right.
 - [ ] Tests of code that uses goroutines sort the routes before comparing.
