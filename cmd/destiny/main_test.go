@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,15 +50,47 @@ func recording(t *testing.T, more string) string {
 
 func TestWhatTheCommandPrints(t *testing.T) {
 	name := recording(t, "")
+	const (
+		shut0  = "       0  door.step.Shut\n"
+		shut1  = "       1  door.step.Shut\n"
+		opened = "       2  door.step->door.open.Opened after=2 by=key\n"
+		shut3  = "       3  door.step.Shut\n"
+	)
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{name}, "       0  door.step.Shut\n       1  door.step.Shut\n       2  door.step->door.open.Opened after=2 by=key\n       3  door.step.Shut\n"},
-		{[]string{name, "door.open"}, "       2  door.step->door.open.Opened after=2 by=key\n"},
+		{[]string{name}, shut0 + shut1 + opened + shut3},
+		{[]string{name, "door.open"}, opened},
 		{[]string{"-counts", name}, "       3  door.step.Shut\n       1  door.step->door.open.Opened\n"},
 		{[]string{"-counts", name, "Opened"}, "       1  door.step->door.open.Opened\n"},
 		{[]string{name, "Nothing"}, ""},
+
+		{[]string{"-where", "by=key", name}, opened},
+		{[]string{"-where", "after=2", name}, opened}, // a number
+		{[]string{"-where", `after="2"`, name}, ""},   // and not the string
+		{[]string{"-where", "by", name}, opened},      // the key alone
+		{[]string{"-where", "by=key", "-where", "after=3", name}, ""},
+		{[]string{"-where", "by=a=b", name}, ""}, // the value is all that follows the first =
+		{[]string{"-tag", "Opened", name}, opened},
+		{[]string{"-tag", "Opened", "-tag", "Shut", "-first", "2", name}, shut0 + shut1},
+		{[]string{"-without", "Shut", name}, opened},
+		{[]string{"-without", "Shut", "-without", "door.open", name}, ""},
+		{[]string{"-during", "1-2", name}, shut1 + opened},
+		{[]string{"-during", "3", name}, shut3},
+		{[]string{"-around", "Opened", name}, opened},
+		{[]string{"-around", "Opened", "-before", "1", name}, shut1 + opened},
+		{[]string{"-around", "Opened", "-after", "1", name, "Shut"}, shut3}, // the route cuts what -around left
+		{[]string{"-first", "1", name}, shut0},
+		{[]string{"-first", "0", name}, ""},
+		{[]string{"-last", "2", name}, opened + shut3},
+		{[]string{"-last", "1", name, "Shut"}, shut3},
+		{[]string{"-first", "3", "-last", "1", name}, opened},
+
+		{[]string{"-by", "by", name}, "       1  key\n"},
+		{[]string{"-by", "after", name}, "       1  2\n"},
+		{[]string{"-by", "nothing", name}, ""},
+		{[]string{"-counts", "-during", "0-1", name}, "       2  door.step.Shut\n"},
 	} {
 		var out bytes.Buffer
 		if err := run(c.args, &out); err != nil || out.String() != c.want {
@@ -66,17 +99,77 @@ func TestWhatTheCommandPrints(t *testing.T) {
 	}
 }
 
+// packed writes a recording through gzip, flushed after each dump as a game does. An unfinished one has no end: the game was killed.
+func packed(t *testing.T, finished bool, cut int) string {
+	t.Helper()
+	plain, err := os.ReadFile(recording(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file bytes.Buffer
+	zip := gzip.NewWriter(&file)
+	for _, line := range bytes.SplitAfter(plain, []byte("\n")) {
+		if _, err := zip.Write(line); err != nil {
+			t.Fatal(err)
+		}
+		if err := zip.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if finished {
+		if err := zip.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	name := filepath.Join(t.TempDir(), "session.destiny.gz")
+	if err := os.WriteFile(name, file.Bytes()[:file.Len()-cut], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestTheCommandReadsAPackedRecording(t *testing.T) {
+	var want bytes.Buffer
+	if err := run([]string{recording(t, "")}, &want); err != nil {
+		t.Fatal(err)
+	}
+	for name, file := range map[string]string{"finished": packed(t, true, 0), "of a game that was killed": packed(t, false, 0)} {
+		var out bytes.Buffer
+		if err := run([]string{file}, &out); err != nil || out.String() != want.String() {
+			t.Errorf("%s: %v\n%s", name, err, out.String())
+		}
+	}
+	// One that is cut anywhere else says so, and prints what could be read.
+	var out bytes.Buffer
+	err := run([]string{packed(t, false, 30)}, &out)
+	if e, ok := errors.FromError(err); !ok || !e.HasRoute(destiny.TagLoadDecodeFailed) || bytes.Count(out.Bytes(), []byte("\n")) != 3 {
+		t.Errorf("a packed file that is cut: %v\n%s", err, out.String())
+	}
+}
+
 func TestWhatTheCommandRefuses(t *testing.T) {
 	broken := recording(t, "{not a line of a dump\n")
+	notPacked := filepath.Join(t.TempDir(), "odd")
+	if err := os.WriteFile(notPacked, []byte{0x1f, 0x8b, 'x', 'y'}, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range []struct {
 		args  []string
 		route string
 		out   int // lines that it prints all the same
 	}{
-		{nil, "run." + TagUsage, 0},
-		{[]string{"a", "b", "c"}, "run." + TagUsage, 0},
-		{[]string{"-nothing", "a"}, "run." + TagUsage, 0},
-		{[]string{filepath.Join(t.TempDir(), "none")}, "run->read." + TagOpenFailed, 0},
+		{nil, "parse." + TagUsage, 0},
+		{[]string{"a", "b", "c"}, "parse." + TagUsage, 0},
+		{[]string{"-nothing", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-counts", "-by", "x", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-before", "3", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-after", "3", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-where", "=3", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-during", "soon", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-during", "1-", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-first", "many", "a"}, "parse." + TagUsage, 0},
+		{[]string{filepath.Join(t.TempDir(), "none")}, "read." + TagOpenFailed, 0},
+		{[]string{notPacked}, "read." + TagOpenFailed, 0},
 		{[]string{broken}, destiny.TagLoadDecodeFailed, 4}, // what could be read is printed
 	} {
 		var out bytes.Buffer

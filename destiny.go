@@ -244,46 +244,6 @@ func (t *Tree) Tick() int {
 	return t.core.tick
 }
 
-// During returns a tree with the leaves that grew in the ticks from first to
-// last, both included. It is a copy: leaves grown later on either tree do not
-// appear on the other.
-func (t *Tree) During(first, last int) *Tree {
-	return t.filter(func(l *Leaf) bool { return l.Tick >= first && l.Tick <= last })
-}
-
-// Only returns a tree with the leaves whose route has the given route (see
-// Leaf.HasRoute). Use it to look at one part of a tree: the routes below one
-// function, or the leaves with one tag. It is a copy, as with During.
-func (t *Tree) Only(route string) *Tree {
-	matches := make(map[leafKey]bool)
-	return t.filter(func(l *Leaf) bool {
-		k := l.key()
-		ok, known := matches[k]
-		if !known {
-			ok = l.HasRoute(route)
-			matches[k] = ok
-		}
-		return ok
-	})
-}
-
-// filter returns a tree with the leaves that keep accepts.
-func (t *Tree) filter(keep func(*Leaf) bool) *Tree {
-	if t == nil {
-		return nil
-	}
-	c := &core{paths: make(map[uint64]*path)}
-	for _, l := range t.Leaves() {
-		if keep(l) {
-			c.leaves = append(c.leaves, l)
-		}
-	}
-	t.core.mu.Lock()
-	c.tick = t.core.tick
-	t.core.mu.Unlock()
-	return &Tree{core: c, at: t.at}
-}
-
 // Leaves returns the leaves that the tree holds, in the order they grew. A path
 // that was taken twice has two leaves.
 func (t *Tree) Leaves() []*Leaf {

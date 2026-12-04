@@ -52,9 +52,17 @@ func (t *Tree) HasRoute(route string) bool
 func (t *Tree) Routes() []string
 func (t *Tree) Counts() map[string]int
 func (t *Tree) TagCounts() map[string]int
+func (t *Tree) CountsBy(key string) map[string]int
 func (t *Tree) Find(route string) []*Leaf
 func (t *Tree) Only(route string) *Tree
+func (t *Tree) Without(route string) *Tree
+func (t *Tree) Tagged(tags ...string) *Tree
+func (t *Tree) Where(key string, values ...any) *Tree
 func (t *Tree) During(first, last int) *Tree
+func (t *Tree) Around(route string, before, after int) *Tree
+func (t *Tree) First(n int) *Tree
+func (t *Tree) Last(n int) *Tree
+func (t *Tree) Filter(keep func(*Leaf) bool) *Tree
 func (t *Tree) Leaves() []*Leaf
 func (t *Tree) Len() int
 func (t *Tree) String() string
@@ -161,7 +169,7 @@ So routes change when code is moved or a function is renamed, and tests that nam
 
 ## Nil tree
 
-Every method works on a nil `*Tree`. `Grow`, `Tick`, `Start` and `Input` do nothing; `Here`, `Branch`, `Fork`, `During`, `Only`, `Takes` and `TakeAt` return nil; reads return nothing (`Counts` and `TagCounts` an empty map); `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
+Every method works on a nil `*Tree`. `Grow`, `Tick`, `Start` and `Input` do nothing; `Here`, `Branch`, `Fork`, the filters (`Only`, `Without`, `Tagged`, `Where`, `During`, `Around`, `First`, `Last`, `Filter`), `Takes` and `TakeAt` return nil; reads return nothing (`Counts`, `TagCounts` and `CountsBy` an empty map); `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
 
 The cost of `Grow` on a nil tree is a nil check, plus whatever the Go compiler does to pass the arguments: a number passed as metadata is boxed, which allocates 8 bytes.
 
@@ -191,9 +199,26 @@ For the leaf `Game.Tick->EnemyAI.decide->EnemyAI.flee.LowHealth`:
 
 **`Counts()`** returns how often a leaf grew along each route: a map whose keys are the routes of `Routes`. **`TagCounts()`** returns how often each tag grew, along whatever route. Both count the leaves that the tree holds: all of them on a tree that `Load` returned, those since the last `Dump` on a tree that records. On a part of a tree: `tree.Only("Barrel.explode").TagCounts()`. Counted over many games they show what never happens and what happens far too often, which no single assertion asks about.
 
+**`CountsBy(key)`** returns how often each value stands under a key of the metadata: by whom, of which kind, at which place. Leaves without the key are not counted. A key of the result is the value as text: a string as it is, anything else as the JSON that `Dump` writes for it, so `3` and `3.0` are both `"3"`. On one outcome: `tree.Only("Elephant.startle.Startled").CountsBy("by")`.
+
 **`Find(route)`** returns the leaves whose route matches, in the order they grew: to count, to read metadata, to compare ticks.
 
-**`Only(route)`** and **`During(first, last)`** return a new tree with the matching leaves, or with the leaves of the ticks from `first` to `last` inclusive. The result is a copy: leaves grown later on either tree do not appear on the other. They combine: `tree.Only("Door").During(60, 120).Routes()`.
+**Filters** return a new tree with a part of the leaves, in the order they grew. The result is a copy: leaves grown later on either tree do not appear on the other. They combine, each cutting what the one before it left: `tree.Only("Door").Where("col", 15).During(60, 120).Routes()`.
+
+| Filter | Keeps the leaves |
+|---|---|
+| `Only(route)` | whose route has the given route (as `HasRoute`) |
+| `Without(route)` | whose route does not have it. An empty route matches nothing, so `Without("")` keeps all |
+| `Tagged(tags...)` | with one of the tags, whatever their route. No tag keeps none |
+| `Where(key, values...)` | whose metadata has the key and, when values are given, one of them under it |
+| `During(first, last)` | of the ticks from `first` to `last` inclusive |
+| `Around(route, before, after)` | that grew at most `before` ticks before a leaf of the route, in its tick, or at most `after` ticks after it. Negative numbers count as 0 |
+| `First(n)`, `Last(n)` | the first or the last `n`; all when there are fewer, none for `n` below 1 |
+| `Filter(keep)` | that `keep` accepts. A nil `keep` accepts all |
+
+`Where` compares values as the JSON that `Dump` writes, so that a tree that records and the tree that `Load` makes of its file give the same answer: `3`, `int64(3)` and `3.0` are equal, a struct equals the map it loads as, `"3"` is not `3`, and a value that JSON cannot hold is compared as its text (`fmt.Sprint`), which is what `Dump` writes for it. `Filter` gets the leaves as they are: on a loaded tree the numbers of the metadata are `float64`.
+
+`Around` is for what led to something and what came of it: `tree.Around("Barrel.explode", 60, 0)` is the second before each explosion. `Tagged` with the leaves in order tells a story; `Where` tells the story of one thing; `Last` shows how a game ended.
 
 **`Leaves()`** returns every leaf the tree holds, in the order they grew. Leaves grown on other goroutines are placed where they happened to arrive.
 
@@ -264,7 +289,7 @@ A recording says what happened and in which tick, but it cannot bring a game bac
 - Inputs of ticks that follow each other and are equal as JSON are stored once, with their number. A held key costs nothing; a stick that moves is an entry every tick, and so is a direction that a bot works out again in every tick with other last decimals. A game rounds such numbers before it gives them to its rules and to `Input`.
 - A value that JSON cannot hold (a function, a NaN) is not kept, and the error is: `ReadStart` of that take and `ReadInput` of that tick return it, and `Dump` writes everything else and then returns it, once. It has the tag `TagTapeEncodeFailed` and the tick in its metadata. In the file the take has no start value, or the tick no input.
 - `Dump` forgets the tape with the leaves, so memory stays bounded. A tree that is never dumped keeps an entry for every change of input.
-- `Only` and `During` copy leaves. The tape stays with the tree that recorded or loaded it.
+- The filters copy leaves. The tape stays with the tree that recorded or loaded it.
 
 ### On disk
 
@@ -356,7 +381,7 @@ The first draft left these open. What was chosen, and why:
 6. **Ticks.** The tree knows about frames (`Tick`, `Leaf.Tick`, `During`).
 7. **Automatic dumping.** No. The game calls `Dump`.
 8. **Queues and timers.** `Fork` carries a path to a later moment as well as to a goroutine.
-9. **Things that must not happen.** `Routes` lists each route once so that a test can compare the whole shape, and `Only` and `During` cut the tree to the part a test is about.
+9. **Things that must not happen.** `Routes` lists each route once so that a test can compare the whole shape, and the filters cut the tree to the part a test is about.
 10. **`sync` in routes.** Frames of package `sync` are dropped like those of the runtime, so `wg.Go(func() {...})` and `go func() {...}()` give the same route.
 
 Decided after the first release:
@@ -365,3 +390,5 @@ Decided after the first release:
 12. **Going back to a moment of a recording.** A tape of start values and inputs beside the leaves (since v0.3.0), and no snapshots of state: destiny cannot know the state of a game, and a deterministic game derives it from its inputs. Within that: a session is cut into takes, because one tree usually lives through a menu and several levels; a value becomes JSON at once, which is safe with slices that are used again and finds equal inputs by comparing bytes; `Diverged` compares routes and how often they grew, not metadata, whose numbers come back from JSON as `float64`.
 13. **Counting.** `Counts` and `TagCounts` (since v0.4.0). In two games the most useful question to a tree was not whether a route grew but how often everything did, over many games of a bot: a door that was opened and closed three hundred times in games that all ended well. It was written by hand each time.
 14. **A command.** `cmd/destiny` (since v0.4.0) prints the leaves of a file with their ticks, or the counts of its routes. Finding the tick of a leaf is the first step of every replay, and should not need a program.
+15. **Asking by metadata.** `Where`, `CountsBy` and the other filters (since v0.5.0). In a third game the counts said what happened too often and never why. The reason was in the metadata and in the order of the leaves: who startled the elephants (`CountsBy`), what one tiger and one gate went through (`Where`, `Tagged`), what came just before a fence broke (`Around`), how a game that hung ended (`Last`). Each of these was a small program written for the occasion. Values are compared as JSON because the question is asked of recordings as often as of live trees. The filters stay methods that return trees, so that everything that reads a tree reads a part of one.
+16. **The command cuts, and reads packed files.** Since v0.5.0 `cmd/destiny` has a flag for each filter and `-by KEY` for `CountsBy`, and reads a file that was written through gzip. A game that records should pack (a recording became twenty times smaller), so a command that reads only plain files is always one step short. A packed file that was flushed and never closed, of a game that was killed or still runs, is read to its last flush without an error; one that is cut anywhere else is printed as far as it goes and is an error. `Load` itself does not unpack: it reads a reader, and the game that packed the file wraps it.

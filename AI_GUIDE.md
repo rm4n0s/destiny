@@ -3,7 +3,7 @@
 Read this whole file before writing code that uses this package. Every rule below comes from a mistake that was made while
 building the two games in [`examples`](examples) and two larger games after them.
 
-This guide is for **v0.4.0**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
+This guide is for **v0.5.0**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
 
 ## 1. Mental model
 
@@ -41,9 +41,20 @@ destiny.FromJson(tj TreeJson) *Tree             // rebuilds a logged tree
 (*Tree).Routes() []string                       // each different route ONCE, in the order it first grew
 (*Tree).Counts() map[string]int                 // how often a leaf grew along each route of Routes() (since v0.4.0)
 (*Tree).TagCounts() map[string]int              // how often each tag grew, along whatever route (since v0.4.0)
+(*Tree).CountsBy(key string) map[string]int     // how often each value stands under a metadata key (since v0.5.0)
 (*Tree).Find(route string) []*Leaf              // the leaves along a route, in the order they grew
-(*Tree).Only(route string) *Tree                // a copy with only the leaves along a route
-(*Tree).During(first, last int) *Tree           // a copy with only the leaves of these ticks, both included
+
+// Filters: each returns a copy with a part of the leaves, and they combine (Without to Filter since v0.5.0)
+(*Tree).Only(route string) *Tree                // the leaves along a route
+(*Tree).Without(route string) *Tree             // the leaves NOT along a route
+(*Tree).Tagged(tags ...string) *Tree            // the leaves with one of these tags, whatever their route
+(*Tree).Where(key string, values ...any) *Tree  // the leaves with the key in their metadata, and one of the values under it
+(*Tree).During(first, last int) *Tree           // the leaves of these ticks, both included
+(*Tree).Around(route string, before, after int) *Tree // the leaves up to before ticks before a leaf of route, or after ticks after
+(*Tree).First(n int) *Tree                      // the first n leaves
+(*Tree).Last(n int) *Tree                       // the last n leaves
+(*Tree).Filter(keep func(*Leaf) bool) *Tree     // the leaves that keep accepts
+
 (*Tree).Leaves() []*Leaf                        // every leaf the tree holds, in the order they grew
 (*Tree).Len() int                               // how many leaves the tree holds
 (*Tree).String() string                         // the tree as a drawing; print it when a test fails
@@ -84,6 +95,18 @@ A command reads a file that `Dump` wrote, without a line of code (since v0.4.0):
 ```
 go run github.com/rm4n0s/destiny/cmd/destiny FILE [ROUTE]           # every leaf: its tick, its route, its metadata
 go run github.com/rm4n0s/destiny/cmd/destiny -counts FILE [ROUTE]   # how often each route grew, the most frequent first
+go run github.com/rm4n0s/destiny/cmd/destiny -by KEY FILE [ROUTE]   # how often each value stands under a metadata key (v0.5.0)
+```
+
+Since v0.5.0 FILE may be packed with gzip, and flags cut the recording first, in this order: `-around ROUTE` (with
+`-before N` and `-after N` ticks), `ROUTE`, `-without ROUTE`, `-tag TAG`, `-where KEY=VALUE` or `-where KEY`, `-during N-M`,
+`-first N`, `-last N`. `-without`, `-tag` and `-where` may be given several times. A VALUE is read as JSON when it is JSON
+(`8`, `true`, `"8"`) and as a string otherwise (`tiger`).
+
+```
+destiny -where animal=8 -tag Escaped -tag Home -tag Asleep FILE     # where tiger 8 was, in order
+destiny -by by FILE Elephant.startle.Startled                       # who startled the elephants
+destiny -around Fence.smash.Broken -before 60 -without Idle FILE    # the second before each fence broke
 ```
 
 ## 3. Rules
@@ -267,6 +290,8 @@ fate.Grow("Damaged", "orc", o.id, "hp", o.hp)
   object alive, and would show what it is when the leaf is read, not what it was when the leaf grew.
 - Keep values JSON-friendly. `Dump` writes what JSON cannot hold (a function, a channel, a NaN) as its text.
 - After `Load` or `FromJson`, numbers in the metadata are `float64`, not `int`.
+- Every leaf about one thing carries the ID of that thing under the same key (`"orc", o.id`), also where the tag seems
+  to say enough. `Where("orc", 3)` then follows one orc through a whole game (section 4).
 
 ### R8. Call `Tick` once per frame, at the end of the frame function, on the stored tree.
 
@@ -432,16 +457,36 @@ tree.Only("Barrel.explode").TagCounts()   // what the explosions did
 
 A count over a whole game finds what no assertion asks about, because the game ended well all the same: section 5.4.
 
-**The order of a story**: walk `Leaves()` and keep the tags that matter.
+**By whom, of which kind**: `CountsBy` counts the values of a metadata key. Cut to one outcome first.
 
 ```go
-for _, l := range tree.Leaves() {
-    switch l.Tag {
-    case "Died", "Completed", "Opened", "Escaped":
-        story = append(story, l.Tag)
-    }
+tree.Only("Elephant.startle.Startled").CountsBy("by")   // map[crowd:4 ostrich:79 tiger:86]
+```
+
+**The order of a story**: cut the tree to the tags that matter and walk `Leaves()`.
+
+```go
+for _, l := range tree.Tagged("Died", "Completed", "Opened", "Escaped").Leaves() {
+    story = append(story, l.Tag)
 }
 ```
+
+**The story of one thing**: `Where` by the ID that its leaves carry in their metadata (R7).
+
+```go
+tree.Where("orc", 3).Leaves()                           // what orc 3 did and what was done to it, in order
+tree.Only("Gate.unlatch").Where("col", 15).CountsBy("by") // who opened this one gate
+```
+
+**What led to it, and what came of it**: `Around` keeps the ticks near an outcome.
+
+```go
+tree.Around("Barrel.explode", 60, 0).Without("Idle")    // the second before each explosion
+```
+
+The filters combine in the order they are written; each cuts what the one before it left. `Where` compares values as JSON,
+so the same line works on a live tree (`3` is an `int`) and on a loaded one (`3` is a `float64`). In a `Filter` function
+you compare yourself: read numbers of a loaded tree as `float64`.
 
 Route format, exactly:
 
@@ -530,7 +575,8 @@ if err := tree.Dump(file); err != nil { ... }       // leaves and tape, one line
   that the rules and the tape see the same value: `math.Round(v*100) / 100`. Measured: 85 bytes a tick became 26 in
   `examples/crypt`, and 8.4 KB a second became 2.9 in a larger game. Never round only what goes on the tape.
 - A file compresses well: give `Dump` a `gzip.Writer` (17 times smaller in `examples/crypt`), call its `Flush` after
-  each `Dump` and its `Close` at the end, and give `Load` a `gzip.Reader`.
+  each `Dump` and its `Close` at the end, and give `Load` a `gzip.Reader`. The command of section 2 reads a packed file
+  as it is, also one of a game that was killed before `Close`.
 - Record the **inputs of the rules**, not what the device reported: after the page turned keys and sticks into an
   `Input`. Everything else the rules read must come from the start value or be derived (a seeded random source, a fixed
   time step). Never read the clock or an unseeded random source in the rules.
@@ -576,7 +622,8 @@ if d := take.Diverged(tree); d != nil {             // is this the session that 
 - `rec.Takes()` lists the takes of a session with several levels. Inputs before the first `Start` are a take without a
   start value (`ReadStart` returns false).
 - A `Take` is a copy. A live tree that was just dumped holds no takes: read them from the file.
-- `Only` and `During` return trees without a tape. Call `Takes` and `TakeAt` on the tree that `Load` returned.
+- The filters (`Only`, `Where`, `During` and the others) return trees without a tape. Call `Takes` and `TakeAt` on the
+  tree that `Load` returned.
 
 What a tape cannot do:
 
@@ -655,6 +702,18 @@ Look for a pair of opposite tags in the hundreds, a refusal in the dozens, a tag
 are always equal. Then find the place with the ticks: `rec.Find("Door.toggle.Closed")[100].Tick`, or the command of
 section 2.
 
+**Ask why.** A count says what happened too often, never why. Before you print positions by hand, ask the tree:
+
+| The question | Ask |
+|---|---|
+| Who or what caused it? | `rec.Only("Startled").CountsBy("by")`: the cause is often in the metadata |
+| What did this one thing go through? | `rec.Where("animal", 8)`, in order: caught at 28 s, let out by a monkey at 33 s, again and again |
+| What happened just before? | `rec.Around("Fence.smash.Broken", 60, 0)` |
+| How did a game end that never finished? | `rec.Without("Idle").Last(30)` |
+
+In one game a monkey opened a gate 57 times in ten missions. The leaves of one gate, in order, showed `Latched` by a
+keeper and, five seconds later, `Unlatched` by a monkey, every time: a rule was wrong, and every test had passed.
+
 **Play it again.** Go back into the game with nothing but the file, as in 5.2: no bot decides anything.
 
 ```go
@@ -701,7 +760,8 @@ for _, back := range []int{900, 600, 300, 60} {     // 15 s, 10 s, 5 s and 1 s b
       exported fields. A test plays a recording again from its tape and checks `Diverged`.
 - [ ] Sticks and bot directions are rounded to two decimals before the rules and the tape get them.
 - [ ] A game with a bot has a test that records the bot's games, logs `TagCounts` of them, and plays each again from
-      its tape to the same end. You read the counts.
+      its tape to the same end. You read the counts, and ask why with `CountsBy`, `Where` and `Around` (5.4).
+- [ ] Leaves carry the ID of what they are about in their metadata (`"orc", o.id`), so that `Where` can follow one thing.
 - [ ] A test plays the same game with a tree and with a nil tree and compares the results.
 - [ ] Tests compare whole shapes (`Routes()` on `Only`/`During`), print the tree on failure, and pair every
       "did not happen" with a check that the names are right.

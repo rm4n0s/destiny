@@ -121,6 +121,21 @@ rec.Only("Orc.think").Counts()         // by route: what the orcs decided, and h
 
 Counted over the games of a bot, they find what no assertion asks about: a door that was opened and closed three hundred times in games that all ended well.
 
+### Ask why
+
+A count says what happened too often. The metadata and the order of the leaves say why. Filters cut a tree to a part, and they combine:
+
+```go
+rec.Only("Elephant.startle.Startled").CountsBy("by") // map[ostrich:79 tiger:86]: who startled them
+rec.Where("animal", 8).Leaves()                      // everything that tiger 8 did and that was done to it, in order
+rec.Tagged("Latched", "Unlatched", "Escaped")        // the story of the gates
+rec.Around("Fence.smash.Broken", 60, 0)              // the second before each fence broke
+rec.Without("Idle").Last(20)                         // how the game ended
+rec.Filter(func(l *destiny.Leaf) bool { ... })       // anything else
+```
+
+`Where` compares values as JSON, so a recording answers as the game that wrote it did: `8` matches the `8.0` that a loaded tree holds.
+
 ### Carry a path to a goroutine, or to a later frame
 
 A goroutine's stack does not contain the function that started it, and an event that is handled later does not contain the function that sent it. `Fork` keeps the path:
@@ -191,9 +206,14 @@ A session in which somebody met a bug becomes a test case. `Diverged` is the che
 ### Read a recording without writing code
 
 ```
-go run github.com/rm4n0s/destiny/cmd/destiny session.destiny Orc.die       # every such leaf: tick, route, metadata
-go run github.com/rm4n0s/destiny/cmd/destiny -counts session.destiny       # how often each route grew
+go run github.com/rm4n0s/destiny/cmd/destiny session.destiny Orc.die             # every such leaf: tick, route, metadata
+go run github.com/rm4n0s/destiny/cmd/destiny -counts session.destiny             # how often each route grew
+go run github.com/rm4n0s/destiny/cmd/destiny -by weapon session.destiny Died     # what they died of, and how often
+go run github.com/rm4n0s/destiny/cmd/destiny -where orc=3 session.destiny        # the story of orc 3
+go run github.com/rm4n0s/destiny/cmd/destiny -around Died -before 60 session.destiny
 ```
+
+It has a flag for each filter (`-where`, `-tag`, `-without`, `-during`, `-around` with `-before` and `-after`, `-first`, `-last`; run it without arguments for the list), and reads a file that was packed with gzip.
 
 The tick of a leaf is where a replay goes to.
 
