@@ -69,6 +69,14 @@ func BenchmarkBranch(b *testing.B) {
 	}
 }
 
+func BenchmarkInline(b *testing.B) {
+	tree := destiny.NewTree()
+	b.ReportAllocs()
+	for b.Loop() {
+		tree.Inline()
+	}
+}
+
 func BenchmarkFork(b *testing.B) {
 	tree := destiny.NewTree()
 	b.ReportAllocs()
@@ -119,8 +127,10 @@ func TestAKnownPlaceAllocatesLittle(t *testing.T) {
 	tree := destiny.NewTree()
 	branch := func() { tree.Branch("Node") }
 	fork := func() { tree.Fork() }
+	inline := func() { tree.Inline() }
 	branch()
 	fork()
+	inline()
 	plain(tree, 10)
 
 	if n := testing.AllocsPerRun(1000, branch); n != 0 {
@@ -128,6 +138,9 @@ func TestAKnownPlaceAllocatesLittle(t *testing.T) {
 	}
 	if n := testing.AllocsPerRun(1000, fork); n != 0 {
 		t.Errorf("Fork at a place the tree knows allocates %v times, want 0", n)
+	}
+	if n := testing.AllocsPerRun(1000, inline); n != 0 {
+		t.Errorf("Inline at a place the tree knows allocates %v times, want 0", n)
 	}
 	// One leaf, and now and then a longer slice of leaves.
 	if n := testing.AllocsPerRun(1000, func() { plain(tree, 10) }); n > 1 {

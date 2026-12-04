@@ -281,10 +281,11 @@ func TestNilTree_DoesNothing(t *testing.T) {
 	var tree *destiny.Tree
 
 	NewGame(tree, 12, true).Tick() // Grow and Tick on a nil tree
-	if tree.Branch("x") != nil || tree.Fork() != nil || tree.Here() != nil || tree.During(0, 9) != nil || tree.Only("x") != nil {
+	if tree.Branch("x") != nil || tree.Fork() != nil || tree.Here() != nil || tree.Inline() != nil || tree.During(0, 9) != nil || tree.Only("x") != nil {
 		t.Error("a handle of a nil tree is not nil")
 	}
 	tree.Branch("x").Grow("Still nothing")
+	tree.Inline().Grow("Still nothing")
 	if tree.Len() != 0 || len(tree.Leaves()) != 0 || len(tree.Routes()) != 0 || tree.HasRoute("x") || len(tree.Find("x")) != 0 {
 		t.Error("a nil tree has leaves")
 	}

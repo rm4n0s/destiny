@@ -19,6 +19,7 @@ const (
 	kindFork                   // Fork
 	kindBranch                 // Branch
 	kindHere                   // Here
+	kindInline                 // Inline
 	kindLoaded                 // FromJson and Load: the steps are given
 )
 
@@ -33,7 +34,7 @@ type path struct {
 	parent *path
 	name   string    // of a branch
 	pcs    []uintptr // the call stack
-	handle *Tree     // the handle of a fork, a branch or a here, made once
+	handle *Tree     // the handle of a fork, a branch, a here or an inline, made once
 	next   *path     // the next path with the same hash
 
 	once  sync.Once
@@ -84,7 +85,7 @@ func (c *core) intern(kind pathKind, parent *path, name string, pcs []uintptr) *
 	}
 	c.lastID++
 	p := &path{id: c.lastID, kind: kind, parent: parent, name: name, pcs: slices.Clone(pcs), next: c.paths[h]}
-	if kind == kindFork || kind == kindBranch || kind == kindHere {
+	if kind == kindFork || kind == kindBranch || kind == kindHere || kind == kindInline {
 		p.handle = &Tree{core: c, at: p}
 	}
 	c.paths[h] = p
@@ -122,6 +123,12 @@ func (p *path) resolve() {
 				added = added[:len(added)-1]
 			}
 			p.steps = append(slices.Concat(base, added), StackFrame{FuncName: p.name})
+		case kindInline:
+			// The function that called Inline counts as part of its caller.
+			if len(added) > 0 {
+				added = added[:len(added)-1]
+			}
+			p.steps = slices.Concat(base, added)
 		case kindHere:
 			// Only the function that called Here follows the path of the parent.
 			p.steps = slices.Clone(base)

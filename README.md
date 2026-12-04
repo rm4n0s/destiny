@@ -108,6 +108,20 @@ func run(fate *destiny.Tree, n *node, o *Orc, w *World) bool {
 
 The same works for the states of a state machine: `fate.Branch(w.phase.String())`.
 
+### Keep a helper out of the routes
+
+Every function between the frame function and `Grow` is in the route. A function that only organizes code, and decides nothing, calls `Inline` so that the routes are what they were without it:
+
+```go
+func (w *World) play(fate *destiny.Tree, in Input) {
+    fate = fate.Inline()
+    w.player.act(fate, in)
+}
+// World.Step->Player.act..., not World.Step->World.play->Player.act...
+```
+
+Moving code into such a function then breaks no test. A function where a decision is made stays in the routes: that is what the tests are about.
+
 ### Carry a path to a goroutine, or to a later frame
 
 A goroutine's stack does not contain the function that started it, and an event that is handled later does not contain the function that sent it. `Fork` keeps the path:
@@ -151,7 +165,7 @@ Measured on an AMD Ryzen 9 6900HX with Go 1.27 (`go test -bench .`):
 |---|---|---|
 | `Grow` without metadata, ten calls deep | 1.3 µs | 48 B, 1 allocation |
 | `Grow` with one key-value pair | 1.5 µs | 392 B, 4 allocations |
-| `Branch`, `Fork` or `Here` at a place the tree has seen | 0.4–0.5 µs | none |
+| `Branch`, `Fork`, `Here` or `Inline` at a place the tree has seen | 0.3–0.7 µs | none |
 | `Grow` on a nil tree | a nil check | none; 8 B when a number is passed as metadata |
 
 A recording of the example game `crypt` takes 67 bytes a leaf on disk, and gzip makes it 18 times smaller.
@@ -167,4 +181,4 @@ Each has tests of its rules and tests of its real page on Glutter's test harness
 
 ## More
 
-[SPEC.md](SPEC.md) describes every rule in detail: where a route starts, how names are matched, what `Branch`, `Fork` and `Here` do to a path, and the format of a dump.
+[SPEC.md](SPEC.md) describes every rule in detail: where a route starts, how names are matched, what `Branch`, `Fork`, `Here` and `Inline` do to a path, and the format of a dump.

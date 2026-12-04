@@ -12,7 +12,7 @@ building the two games in [`examples`](examples).
   `World.Step->Player.act->Player.swingSword->Orc.hurt.Damaged`.
 - One run grows many leaves. Their routes share their beginnings, so together they are a **tree**.
 - Tests assert **which paths the tree grew**: one path with `HasRoute`, or the whole shape with `Routes`.
-- A `*destiny.Tree` is a **handle**. `Here`, `Branch` and `Fork` return new handles that grow on the same tree but from a
+- A `*destiny.Tree` is a **handle**. `Here`, `Branch`, `Fork` and `Inline` return new handles that grow on the same tree but from a
   different place. Which handle you grow through decides the route.
 
 So: **pass the tree down as an argument, and grow a leaf in the function where the outcome happens.**
@@ -32,6 +32,7 @@ destiny.FromJson(tj TreeJson) *Tree             // rebuilds a logged tree
 (*Tree).Here() *Tree                            // handle whose routes continue with the calling function alone (R2)
 (*Tree).Branch(name string) *Tree               // handle in whose routes the calling function is called name (R5)
 (*Tree).Fork() *Tree                            // handle that continues this path in a goroutine or later (R6)
+(*Tree).Inline() *Tree                          // handle in whose routes the calling function is left out (R11, since v0.2.0)
 (*Tree).Tick() int                              // ends a frame; returns the number of the frame that starts (R8)
 
 // Reading (all read the whole tree, whichever handle they are called on)
@@ -65,7 +66,7 @@ Errors are `*errors.Error` of `github.com/rm4n0s/errors`. Follow that package's 
 
 ## 3. Rules
 
-### R1. Pass the tree down as an argument. Do not reach for a stored tree below a `Here`, `Branch` or `Fork`.
+### R1. Pass the tree down as an argument. Do not reach for a stored tree below a `Here`, `Branch`, `Fork` or `Inline`.
 
 The handle carries the names and the carried path. A function that grows through `w.fate` instead of the handle it was
 given loses them.
@@ -140,6 +141,7 @@ Consequences:
   give the closure a name with `Branch` (R5).
 - Renaming a function, or moving a decision into another function, changes the routes. Tests then fail. That is the
   purpose: the tests pin down the structure of the code.
+- A function that decides nothing and only organizes code is the exception: it calls `Inline` (R11).
 - A method with a value receiver and a closure look alike in a route (`Enemy.decide`). Both read correctly.
 - Functions of the Go runtime and of package `sync` (`WaitGroup.Go`, `Once.Do`) never appear in a route.
 
@@ -276,6 +278,66 @@ if w.steps%60 == 0 {
 `Grow` must only observe. Never branch on what the tree holds inside the rules of the game, and never move a
 side effect into the arguments of `Grow`. Both example games have a test that plays the same game with a tree and with
 a nil tree and compares the results. Write that test.
+
+### R11. Use `Inline` in a function that only organizes code.
+
+`Inline` exists since v0.2.0. With v0.1.0 in `go.mod` it does not compile: keep such code in the function it came from.
+
+Every function between the frame function and the `Grow` line is in the route (R4). When you move code into a helper
+that decides nothing, the helper's name enters every route below it and tests fail although nothing changed.
+`Inline()` returns a handle in whose routes the calling function is left out.
+
+```go
+func (w *World) Step(in []Input) {
+    fate := w.fate.Here()
+    defer w.fate.Tick()
+    w.play(fate, in)
+}
+
+func (w *World) play(fate *destiny.Tree, in []Input) {
+    fate = fate.Inline()                // first line: play is not in the routes
+    for i, t := range w.thieves {
+        t.act(fate, in[i])              // pass the new handle down (R1)
+    }
+}
+// World.Step->Thief.act->Thief.use.Stolen      (without Inline: World.Step->World.play->Thief.act->...)
+```
+
+Use it in:
+
+- the body of a frame function that was moved into its own function, a loop over entities, a wrapper;
+- a closure that captured the handle, in place of a route that reads `Outer.func1`: `fate := fate.Inline()` as its
+  first line. A function that was **not given the handle** (a `forEach` that only calls back) cannot be left out;
+- the function that a goroutine runs, on the fork it was given (R6);
+- a helper that does bookkeeping and grows the leaf **of its caller**:
+
+```go
+func (w *World) tell(fate *destiny.Tree, kind EventKind, tag string, kv ...any) {
+    fate = fate.Inline()
+    w.events = append(w.events, Event{Kind: kind})
+    fate.Grow(tag, kv...)               // the route ends in the function that called tell
+}
+```
+
+Do **not** use it:
+
+- in a function where a decision is made. `EnemyAI.flee`, `Door.unlock`, `Guard.look` belong in the routes: they are
+  what the tests are about;
+- to make a failing test pass, or to make routes shorter. When a test fails after a refactoring, ask first whether the
+  function you added decides something. If it does, the routes changed for a reason: update the tests and the list of
+  routes of the project. Only if it does not, add `Inline`;
+- in the frame function (that is `Here`, R2), or to give something a name (that is `Branch`, R5). One of the three per
+  function.
+
+Rules of use:
+
+- Call it **before anything else** in the function and **reassign** the handle: `fate = fate.Inline()`. Code that goes
+  on with the handle it was given, or with a stored tree (R1), still has the function in its routes.
+- Add it **in the same commit** that moves the code. The routes, and the tests, then stay exactly as they were. That
+  they do is the check that the function decides nothing.
+- A leaf grown in the function itself, through the new handle, reads as grown in the caller.
+- It does not help with a **renamed** function. A function whose name must not matter gets a fixed name with `Branch`.
+- On a nil tree it returns nil, like `Here`, `Branch` and `Fork`.
 
 ## 4. Testing with a tree (the reason this package exists)
 
@@ -425,6 +487,7 @@ if !slices.Equal(replay.Routes(), recorded.Routes()) {
 - [ ] Refusals grow leaves too (`NotReady`, `Occupied`, `TooPoor`).
 - [ ] Metadata is passed in one call as `"key", value` pairs of plain values, never pointers to game objects.
 - [ ] A function that runs named nodes or states starts with `fate = fate.Branch(name)` and grows the node's result itself.
+- [ ] A function that only organizes code starts with `fate = fate.Inline()`. No function that decides something does.
 - [ ] Work handed to a goroutine gets `fate.Fork()`, called in the parent. Events and timers store a fork, and their
       handlers call `.Here()` on it.
 - [ ] `Tick` is called once per frame, at the end of the frame function.
