@@ -30,7 +30,7 @@ World.Step
                             └── [Opened]
 ```
 
-A test then asks whether the tree grew a given path, or compares the whole shape of the tree with what it expects. That lets you design a game by writing down, for each situation, the paths it should take.
+The tree is then asked what happened, how often, by which cause, and what came of it. Its best use is to watch whole games: bots play, and the counts show what no test asked about. A test can also ask whether the tree grew a given path.
 
 ## Usage
 
@@ -79,19 +79,21 @@ func TestASwingThatKillsStartsAChain(t *testing.T) {
         t.Errorf("unexpected tree:\n%s", tree)
     }
     // Or everything the swing caused, and nothing else:
-    want := []string{
-        "World.Step->Player.act->Player.swingSword->Orc.hurt.Damaged",
-        "World.Step->Player.act->Player.swingSword->Orc.hurt->Orc.die.Died",
-        "World.Step->Player.act->Player.swingSword->Orc.hurt->Orc.die->Loot.drop.CommonDrop",
-        "World.Step->Player.act->Player.swingSword->Orc.hurt->Orc.die->Quest.onKill.Advanced",
-    }
-    if got := tree.Only("Player.swingSword").Routes(); !slices.Equal(got, want) {
-        t.Errorf("got %q", got)
+    missing, extra := tree.Only("Player.swingSword").Ends(
+        "Player.swingSword->Orc.hurt.Damaged",
+        "Orc.hurt->Orc.die.Died",
+        "Orc.die->Loot.drop.CommonDrop",
+        "Orc.die->Quest.onKill.Advanced",
+    )
+    if len(missing)+len(extra) > 0 {
+        t.Errorf("missing %q, extra %q", missing, extra)
     }
 }
 ```
 
-A route is the functions from the root of the tree to the leaf, joined by `->`, then `.` and the tag. `HasRoute` accepts a part of a route, as long as it does not cut a name in two. `Routes` lists each different route once, in the order it first grew, so comparing it checks both what happened and that nothing else did. `Only(route)` and `During(firstTick, lastTick)` give a part of the tree; `Find(route)` gives the leaves, with their metadata and the tick they grew in.
+A route is the functions from the root of the tree to the leaf, joined by `->`, then `.` and the tag. `HasRoute` accepts a part of a route, as long as it does not cut a name in two. `Ends` compares the ends of the routes with those that are expected: it returns the ends that no route has and the routes that have none of them, and does not mind what stands above an end. `Routes` lists each different whole route once, in the order it first grew. `Only(route)` and `During(firstTick, lastTick)` give a part of the tree; `Find(route)` gives the leaves, with their metadata and the tick they grew in.
+
+Assert the state of the game first, and a route where two causes end in the same state. Tests that name whole routes fail when code is moved, although the game is as before.
 
 ### Name the parts that the call stack cannot tell apart
 
@@ -135,6 +137,16 @@ rec.Filter(func(l *destiny.Leaf) bool { ... })       // anything else
 ```
 
 `Where` compares values as JSON, so a recording answers as the game that wrote it did: `8` matches the `8.0` that a loaded tree holds.
+
+### Ask what came of it, and what never happened
+
+```go
+all.SequelCounts("Spotted", "thief", "Caught", "LostSight") // map[Caught:412 :3]: whoever is spotted is caught
+all.Sequels("Latched", "col", "Unlatched")                  // each gate that was shut: what opened it again, and after how many ticks
+all.Never(sim.Tags...)                                      // [CoinThrown SwitchUsed]: what no game of the bots ever tried
+```
+
+`Sequels` pairs each leaf with the next one for the same value of a metadata key, within one game. `Never` takes the list of everything the game can grow. Both belong in a test of the bots' games, so that it fails by itself when an outcome never happens or always ends the same way. Let a clumsy bot play beside the good one: a bot that is never seen cannot show what happens to somebody who is.
 
 ### Carry a path to a goroutine, or to a later frame
 
@@ -211,9 +223,12 @@ go run github.com/rm4n0s/destiny/cmd/destiny -counts session.destiny            
 go run github.com/rm4n0s/destiny/cmd/destiny -by weapon session.destiny Died     # what they died of, and how often
 go run github.com/rm4n0s/destiny/cmd/destiny -where orc=3 session.destiny        # the story of orc 3
 go run github.com/rm4n0s/destiny/cmd/destiny -around Died -before 60 session.destiny
+go run github.com/rm4n0s/destiny/cmd/destiny -tags games/*.destiny               # how often each tag grew, in all the games
+go run github.com/rm4n0s/destiny/cmd/destiny -from Spotted -same thief -to Caught -to LostSight games/*.destiny
+go run github.com/rm4n0s/destiny/cmd/destiny -never CoinThrown,SwitchUsed games/*.destiny
 ```
 
-It has a flag for each filter (`-where`, `-tag`, `-without`, `-during`, `-around` with `-before` and `-after`, `-first`, `-last`; run it without arguments for the list), and reads a file that was packed with gzip.
+It has a flag for each filter (`-where`, `-tag`, `-without`, `-during`, `-around` with `-before` and `-after`, `-first`, `-last`; `-h` lists them), reads a file that was packed with gzip, and reads the files of many games at once: the counts are then of all of them together.
 
 The tick of a leaf is where a replay goes to.
 

@@ -91,10 +91,36 @@ func TestWhatTheCommandPrints(t *testing.T) {
 		{[]string{"-by", "after", name}, "       1  2\n"},
 		{[]string{"-by", "nothing", name}, ""},
 		{[]string{"-counts", "-during", "0-1", name}, "       2  door.step.Shut\n"},
+
+		{[]string{"-tags", name}, "       3  Shut\n       1  Opened\n"},
+		{[]string{"-tags", "-last", "2", name}, "       1  Opened\n       1  Shut\n"},
+
+		// What came of each leaf of a route.
+		{[]string{"-from", "Opened", "-to", "Shut", name}, "       1  Shut  after 1 to 1 ticks, median 1\n"},
+		{[]string{"-from", "Shut", "-to", "door.open", name}, "       2  door.open  after 1 to 2 ticks, median 2\n       1  (nothing)\n"},
+		{[]string{"-from", "Shut", "-to", "Opened", "-to", "Shut", name}, "       1  (nothing)\n       1  Opened  after 1 to 1 ticks, median 1\n       1  Shut  after 1 to 1 ticks, median 1\n"},
+		{[]string{"-from", "Shut", name}, "       1  (nothing)\n       1  Opened  after 1 to 1 ticks, median 1\n       1  Shut  after 1 to 1 ticks, median 1\n"},
+		{[]string{"-from", "Opened", "-same", "by", name}, "       1  (nothing)\n"}, // no other leaf has that key
+		{[]string{"-from", "Opened", "-same", "seat", name}, ""},                    // and none has this one
+		{[]string{"-from", "Shut", "-to", "Opened", "-first", "2", name}, "       2  (nothing)\n"},
+
+		// What never grew.
+		{[]string{"-never", "Opened,Vanished", "-never", "Shut", "-never", "door.shut,", name}, "Vanished\ndoor.shut\n"},
+		{[]string{"-never", "Opened", name}, ""},
+		{[]string{"-never", "Opened,Shut", "-tag", "Shut", name}, "Opened\n"},
+
+		// Several recordings: each is read by itself, and the counts are of all of them.
+		{[]string{name, name}, "== " + name + "\n" + shut0 + shut1 + opened + shut3 + "== " + name + "\n" + shut0 + shut1 + opened + shut3},
+		{[]string{name, name, "door.open"}, "== " + name + "\n" + opened + "== " + name + "\n" + opened},
+		{[]string{"-counts", name, name}, "       6  door.step.Shut\n       2  door.step->door.open.Opened\n"},
+		{[]string{"-tags", name, name, "Shut"}, "       6  Shut\n"},
+		{[]string{"-by", "by", name, name, name}, "       3  key\n"},
+		{[]string{"-from", "Shut", "-to", "Opened", name, name}, "       4  Opened  after 1 to 2 ticks, median 2\n       2  (nothing)\n"},
+		{[]string{"-never", "Opened,Vanished", name, name}, "Vanished\n"},
 	} {
 		var out bytes.Buffer
 		if err := run(c.args, &out); err != nil || out.String() != c.want {
-			t.Errorf("%v: %v\n%s\nwant:\n%s", c.args[:len(c.args)-1], err, out.String(), c.want)
+			t.Errorf("%v: %v\n%s\nwant:\n%s", c.args, err, out.String(), c.want)
 		}
 	}
 }
@@ -161,6 +187,7 @@ func TestTheCommandHelps(t *testing.T) {
 
 func TestWhatTheCommandRefuses(t *testing.T) {
 	broken := recording(t, "{not a line of a dump\n")
+	whole := recording(t, "")
 	notPacked := filepath.Join(t.TempDir(), "odd")
 	if err := os.WriteFile(notPacked, []byte{0x1f, 0x8b, 'x', 'y'}, 0o600); err != nil {
 		t.Fatal(err)
@@ -171,7 +198,15 @@ func TestWhatTheCommandRefuses(t *testing.T) {
 		out   int // lines that it prints all the same
 	}{
 		{nil, "parse." + TagUsage, 0},
-		{[]string{"a", "b", "c"}, "parse." + TagUsage, 0},
+		{[]string{"a", "b", "c"}, "read." + TagOpenFailed, 0},          // files that are not there
+		{[]string{broken, "none", "Shut"}, "read." + TagOpenFailed, 0}, // only the last may be a route
+		{[]string{"-counts", "-tags", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-tags", "-never", "x", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-by", "x", "-from", "y", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-to", "x", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-same", "x", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-from", "", "a"}, "parse." + TagUsage, 0},
+		{[]string{"-never", ",", "a"}, "parse." + TagUsage, 0},
 		{[]string{"-nothing", "a"}, "parse." + TagUsage, 0},
 		{[]string{"-counts", "-by", "x", "a"}, "parse." + TagUsage, 0},
 		{[]string{"-before", "3", "a"}, "parse." + TagUsage, 0},
@@ -182,7 +217,8 @@ func TestWhatTheCommandRefuses(t *testing.T) {
 		{[]string{"-first", "many", "a"}, "parse." + TagUsage, 0},
 		{[]string{filepath.Join(t.TempDir(), "none")}, "read." + TagOpenFailed, 0},
 		{[]string{notPacked}, "read." + TagOpenFailed, 0},
-		{[]string{broken}, destiny.TagLoadDecodeFailed, 4}, // what could be read is printed
+		{[]string{broken}, destiny.TagLoadDecodeFailed, 4},                 // what could be read is printed
+		{[]string{"-tags", broken, whole}, destiny.TagLoadDecodeFailed, 2}, // and the files after it are read
 	} {
 		var out bytes.Buffer
 		err := run(c.args, &out)

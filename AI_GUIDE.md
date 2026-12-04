@@ -1,9 +1,10 @@
 # github.com/rm4n0s/destiny — Guide for AI coding assistants
 
 Read this whole file before writing code that uses this package. Every rule below comes from a mistake that was made while
-building the two games in [`examples`](examples) and two larger games after them.
+building the two games in [`examples`](examples) and three larger games after them, one of which was built a second time without
+this package to compare.
 
-This guide is for **v0.5.2**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
+This guide is for **v0.6.0**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
 
 ## 1. Mental model
 
@@ -13,11 +14,26 @@ This guide is for **v0.5.2**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R1
 - A **route** is that stack as text, from the root of the tree to the leaf, then the tag:
   `World.Step->Player.act->Player.swingSword->Orc.hurt.Damaged`.
 - One run grows many leaves. Their routes share their beginnings, so together they are a **tree**.
-- Tests assert **which paths the tree grew**: one path with `HasRoute`, or the whole shape with `Routes`.
+- Reading the tree says **what happened, how often, by which cause, and what came of it**.
 - A `*destiny.Tree` is a **handle**. `Here`, `Branch` and `Fork` return new handles that grow on the same tree but from a
   different place. Which handle you grow through decides the route.
 
 So: **pass the tree down as an argument, and grow a leaf in the function where the outcome happens.**
+
+### What it is good for, best first
+
+1. **Watching whole games.** Bots play, and the tree counts. In every game this found the faults that mattered, in games
+   that ended well and with every test passing (4.1).
+2. **Saying why.** A route names the cause of an outcome, the metadata who and where (4.2).
+3. **Tests of one rule.** They assert the state. A route goes into a test where two causes end in the same state (4.3).
+
+**Do not turn every route into a test.** A test that names a route from the frame function down fails when code moves:
+in one game 34 of 102 tests failed with no fault after the body of one function was moved. The same game built without
+this package had tests that noticed a changed rule about as often (20 of 25 against 23), and none of them broke.
+
+**Nobody asks the tree unprompted.** In every one of these games the counts were read once, when the plan said so, and
+faults that one line would have shown lay there until somebody looked. So **make the questions tests that fail by
+themselves** (4.1).
 
 ## 2. Complete API
 
@@ -43,6 +59,14 @@ destiny.FromJson(tj TreeJson) *Tree             // rebuilds a logged tree
 (*Tree).TagCounts() map[string]int              // how often each tag grew, along whatever route (since v0.4.0)
 (*Tree).CountsBy(key string) map[string]int     // how often each value stands under a metadata key (since v0.5.0)
 (*Tree).Find(route string) []*Leaf              // the leaves along a route, in the order they grew
+
+// Questions about whole games (since v0.6.0; section 4.1)
+(*Tree).SequelCounts(from, same string, to ...string) map[string]int // what came of each leaf along from: how often each of to
+                                                // came next, for the same value under the key same; "" = nothing came
+(*Tree).Sequels(from, same string, to ...string) []Sequel            // the same, leaf by leaf
+type Sequel struct { Leaf, Next *Leaf; To string }                   // Next is nil when nothing came; (Sequel).Ticks() int
+(*Tree).Never(routes ...string) []string        // those of the routes (a tag is a route) along which no leaf grew
+(*Tree).Ends(ends ...string) (missing, extra []string) // the ends that no route has, and the routes with none of the ends
 
 // Filters: each returns a copy with a part of the leaves, and they combine (Without to Filter since v0.5.0)
 (*Tree).Only(route string) *Tree                // the leaves along a route
@@ -93,10 +117,16 @@ Errors are `*errors.Error` of `github.com/rm4n0s/errors`. Follow that package's 
 A command reads a file that `Dump` wrote, without a line of code (since v0.4.0):
 
 ```
-go run github.com/rm4n0s/destiny/cmd/destiny FILE [ROUTE]           # every leaf: its tick, its route, its metadata
-go run github.com/rm4n0s/destiny/cmd/destiny -counts FILE [ROUTE]   # how often each route grew, the most frequent first
-go run github.com/rm4n0s/destiny/cmd/destiny -by KEY FILE [ROUTE]   # how often each value stands under a metadata key (v0.5.0)
+go run github.com/rm4n0s/destiny/cmd/destiny FILE... [ROUTE]           # every leaf: its tick, its route, its metadata
+go run github.com/rm4n0s/destiny/cmd/destiny -counts FILE... [ROUTE]   # how often each route grew, the most frequent first
+go run github.com/rm4n0s/destiny/cmd/destiny -tags FILE... [ROUTE]     # how often each tag grew (v0.6.0)
+go run github.com/rm4n0s/destiny/cmd/destiny -by KEY FILE... [ROUTE]   # how often each value stands under a metadata key (v0.5.0)
+go run github.com/rm4n0s/destiny/cmd/destiny -from ROUTE -to ROUTE -to ROUTE -same KEY FILE...   # what came of it (v0.6.0)
+go run github.com/rm4n0s/destiny/cmd/destiny -never TAG,TAG,TAG FILE...  # which of these never grew (v0.6.0)
 ```
+
+Since v0.6.0 it reads several files, the recordings of several games: each is read by itself and the counts are of all
+of them together. The last argument is a ROUTE when no file has that name.
 
 Since v0.5.0 FILE may be packed with gzip, and flags cut the recording first, in this order: `-around ROUTE` (with
 `-before N` and `-after N` ticks), `ROUTE`, `-without ROUTE`, `-tag TAG`, `-where KEY=VALUE` or `-where KEY`, `-during N-M`,
@@ -107,6 +137,9 @@ Since v0.5.0 FILE may be packed with gzip, and flags cut the recording first, in
 destiny -where animal=8 -tag Escaped -tag Home -tag Asleep FILE     # where tiger 8 was, in order
 destiny -by by FILE Elephant.startle.Startled                       # who startled the elephants
 destiny -around Fence.smash.Broken -before 60 -without Idle FILE    # the second before each fence broke
+destiny -tags games/*.destiny                                       # what a hundred games were made of
+destiny -from Spotted -same thief -to Caught -to LostSight games/*.destiny   # is whoever is spotted caught?
+destiny -never CoinThrown,SwitchUsed,CameraTripped games/*.destiny  # what the bots never tried
 ```
 
 ## 3. Rules
@@ -194,6 +227,9 @@ Consequences:
   outcome happens.
 - A method with a value receiver and a closure look alike in a route (`Enemy.decide`). Both read correctly.
 - Functions of the Go runtime and of package `sync` (`WaitGroup.Go`, `Once.Do`) never appear in a route.
+
+A game that exists already and gets a tree afterwards may start with one `Grow` in the helper that tells its events
+(4.4). That is the one exception, and it has a price.
 
 ### R5. Use `Branch` where one function runs many named things.
 
@@ -351,7 +387,8 @@ behaves as before. That is accepted. Keep it cheap:
   In one game, moving the body of the frame function into a helper failed 32 tests. Each of them named its routes from
   the frame function; the tests that named the end of a route did not notice.
 - A comparison of whole routes (`Routes()`, also on `Only(...)`) holds the route from the root, so it fails when a
-  function is added above. Keep such comparisons for the places where "and nothing else happened" is the point.
+  function is added above. For "these ways and no others" compare the ends of the routes with `Ends` (4.3), which does
+  not look at what stands above.
 - When a test fails after you moved code, **check the state it asserts beside the route** first. If the state is as
   before, the game is as before: read the new routes that the test prints, check that they say the same story, and put
   them in the test. Do not undo the refactoring to keep a route.
@@ -423,77 +460,82 @@ More:
 - Measure a step with a nil tree and with a tree before you trust either number. When the recorded step seems slow,
   profile it: `runtime.Callers` at the top means handles in a loop.
 
-## 4. Testing with a tree (the reason this package exists)
+## 4. Asking the tree
+
+### 4.1 Whole games: let bots play, count, and make the counts tests
+
+This is what the package is best at. A bot plays whole games on a tree, and four questions are asked of it. Section 5.4
+shows how the games are recorded; this section says what to ask.
 
 ```go
-func newWorld(t *testing.T, level string) (*World, *destiny.Tree) {
-    tree := destiny.NewTree()
-    w, err := NewWorld(level, tree, 1)
-    if err != nil {
-        t.Fatal(err)
+all := destiny.NewTree()                        // one tree for all the games
+for _, bot := range []Bot{Careful, Clumsy} {    // more than one kind of bot: see below
+    for seats := 1; seats <= 4; seats++ {       // every number of players
+        for seed := uint64(1); seed <= 5; seed++ {
+            w := newWorld(t, level, seats, seed, all) // NewWorld calls all.Start(...): every game is a take
+            for w.state == Playing && w.steps < limit {
+                w.Step(bot(w))
+            }
+        }
     }
-    return w, tree
-}
-
-// wantRoutes checks the shape of a tree: these routes, in this order, and no others.
-func wantRoutes(t *testing.T, tree *destiny.Tree, want ...string) {
-    t.Helper()
-    if got := tree.Routes(); !slices.Equal(got, want) {
-        t.Errorf("routes:\n  got  %q\n  want %q\ntree:\n%s", got, want, tree)
-    }
 }
 ```
 
-**The shape of what one thing caused**: cut the tree with `Only`, then compare all its routes.
+| The question | Ask | What it found |
+|---|---|---|
+| How often did each thing happen? | `all.TagCounts()`, `all.Counts()` by route, `all.Only(x).CountsBy("by")` | `Opened 336`, `Closed 318`: two players opened and closed one door in the same step |
+| What came of it? | `all.SequelCounts("Spotted", "thief", "Caught", "LostSight")` | `Caught 412`, `LostSight 0`: whoever was seen was caught, so there was nothing to play |
+| What never happened? | `all.Never(sim.Tags...)` | no coin thrown, no switch used and no camera tripped in 108 games: three rules that no game ever tried |
+| Why? | `all.Where("animal", 8)`, `all.Around("Fence.smash", 60, 0)`, `all.Counts()` on one tag | 973 resets of a guard by 18 trips of a laser: the route named the function that raised the alarm in every tick |
+
+**Read the numbers even when every game ended well.** Look for a pair of opposite tags in the hundreds, a refusal in the
+dozens, two tags that are always equal, and one cause behind most of an outcome.
+
+**Then make them tests**, so that the next change of a rule is checked without anybody remembering to look:
 
 ```go
-w.Step(Input{Attack: true})
-
-wantRoutes(t, tree.Only("Player.swingSword"),
-    "World.Step->Player.act->Player.swingSword->Orc.hurt.Damaged",
-    "World.Step->Player.act->Player.swingSword->Orc.hurt->Orc.die.Died",
-    "World.Step->Player.act->Player.swingSword->Orc.hurt->Orc.die->Loot.drop.CommonDrop",
-    "World.Step->Player.act->Player.swingSword->Orc.hurt->Orc.die->Quest.onKill.Advanced",
-)
+// Every outcome that the game has happens in the bots' games. sim.Tags is the list of all tags, kept beside the rules.
+if never := all.Never(sim.Tags...); len(never) > 0 {
+    t.Errorf("the bots' games never had: %v", never)
+}
+// Somebody who is spotted can get away.
+after := all.SequelCounts("Guard.look.Spotted", "thief", "Caught", "LostSight")
+if after["LostSight"]*4 < after["Caught"] {
+    t.Errorf("of %d thieves that were spotted, %d got away", after["Caught"]+after["LostSight"], after["LostSight"])
+}
+// Nothing is refused again and again.
+for tag, n := range all.Tagged("HandsFull", "NothingInReach", "InTheWay").TagCounts() {
+    if n > 50 { t.Errorf("%s %d times", tag, n) }
+}
 ```
 
-**A decision table**: one row per situation, the whole tree of one frame per row.
+- `Sequels` pairs each leaf with the next one **for the same value of a key** (the same thief), and does not look past
+  the start of the next take, so a game is not answered by the next game. Without routes to look for
+  (`all.SequelCounts("Spotted", "thief")`) it counts the tag of whatever came next: start with that when you do not
+  know yet what to ask. `Sequels(...)[i].Ticks()` is how long it took.
+- `Never` needs a list of every tag. Keep the tags as constants and a slice of them beside the rules, and grow with the
+  constants. A tag in the list that the code cannot grow shows up here too.
+- **A bot that plays well hides faults.** In one game the bot planned its way round every guard and was almost never
+  seen, so nothing showed that being seen always meant being caught. Let a second, clumsy bot play as well: the good
+  bot with its inputs spoilt (it never sneaks; one second in five it keeps doing what it did) is enough.
+- **Play with every number of players.** In one game the last level could not be won reliably by three, and the tests
+  played it with one and two.
+- The command asks the same questions of files without a line of code (section 2).
 
-```go
-{"hurt it flees, even in reach", orcHurtBelow - 1, orcReach - 0.2, []string{
-    root + "Flee->IsHurt.Succeeded",
-    root + "Flee->RunAway.Succeeded",
-}},
-```
+### 4.2 Why did it happen?
 
-**Timing across frames**: find the leaves and compare their ticks.
-
-```go
-completed, opened := tree.Find("Completed")[0], tree.Find("Door.update.Opened")[0]
-if opened.Tick != completed.Tick+doorDelay { ... }
-```
-
-**How often, and for whom**: count `Find`, read the metadata.
-
-```go
-idle := tree.Find("Orc.think->Root->Idle.Succeeded") // 3 orcs x 10 frames = 30 leaves
-seen[l.Metadata["orc"]]++
-```
-
-**How often everything happened**: `Counts` by route, `TagCounts` by tag. On a part of the tree: cut it first.
-
-```go
-tree.TagCounts()                          // map[Damaged:6 Died:3 Escaped:1 ...]
-tree.Counts()                             // the same by route: the cause is in the key
-tree.Only("Barrel.explode").TagCounts()   // what the explosions did
-```
-
-A count over a whole game finds what no assertion asks about, because the game ended well all the same: section 5.4.
+A count says what happened too often, never why. Before you print positions by hand, ask the tree.
 
 **By whom, of which kind**: `CountsBy` counts the values of a metadata key. Cut to one outcome first.
 
 ```go
 tree.Only("Elephant.startle.Startled").CountsBy("by")   // map[crowd:4 ostrich:79 tiger:86]
+```
+
+**By which way**: the routes of one tag. The cause is in the key.
+
+```go
+tree.Only("Ignited").Counts()   // map[...Fire.spread->Tile.ignite.Ignited:61 ...Ember.land->Tile.ignite.Ignited:3]
 ```
 
 **The order of a story**: cut the tree to the tags that matter and walk `Leaves()`.
@@ -511,15 +553,116 @@ tree.Where("orc", 3).Leaves()                           // what orc 3 did and wh
 tree.Only("Gate.unlatch").Where("col", 15).CountsBy("by") // who opened this one gate
 ```
 
-**What led to it, and what came of it**: `Around` keeps the ticks near an outcome.
+**What led to it, and what came of it**: `Around` keeps the ticks near an outcome; `Sequels` follows one thing.
 
 ```go
 tree.Around("Barrel.explode", 60, 0).Without("Idle")    // the second before each explosion
+tree.Sequels("Gate.latch.Latched", "col", "Unlatched")  // each gate that was shut: who opened it again, and how soon
 ```
 
-The filters combine in the order they are written; each cuts what the one before it left. `Where` compares values as JSON,
-so the same line works on a live tree (`3` is an `int`) and on a loaded one (`3` is a `float64`). In a `Filter` function
-you compare yourself: read numbers of a loaded tree as `float64`.
+The filters combine in the order they are written; each cuts what the one before it left. `Where` and `Sequels` compare
+values as JSON, so the same line works on a live tree (`3` is an `int`) and on a loaded one (`3` is a `float64`). In a
+`Filter` function you compare yourself: read numbers of a loaded tree as `float64`. A filter returns a tree without
+takes: ask `Sequels` of the tree that recorded or loaded.
+
+### 4.3 Tests of one rule
+
+```go
+func newWorld(t *testing.T, level string) (*World, *destiny.Tree) {
+    tree := destiny.NewTree()
+    w, err := NewWorld(level, tree, 1)
+    if err != nil {
+        t.Fatal(err)
+    }
+    return w, tree
+}
+```
+
+**Assert the state first.** A leaf says that something happened, not that its numbers are right: check where the thing
+lies, how much is left, who holds what. A test that checks only state is not worse for it, and nothing breaks it but a
+change of the game.
+
+**Add a route where the cause matters**: where two causes end in the same state. Name the shortest end that tells them
+apart (R11), with its tag.
+
+```go
+w.Step(Input{Attack: true})
+if o.hp != 0 || !tree.HasRoute("Player.swingSword->Orc.hurt->Orc.die.Died") { // not by the trap, and not by the fall
+    t.Errorf("the orc has %d hp:\n%s", o.hp, tree)
+}
+```
+
+**These ways and no others**: cut the tree with `Only`, then compare the ends of its routes with `Ends`. What stands
+above an end does not matter, so a function that is added there breaks nothing.
+
+```go
+// wantEnds checks a part of a tree: its routes end like these, and there are no others.
+func wantEnds(t *testing.T, tree *destiny.Tree, ends ...string) {
+    t.Helper()
+    if missing, extra := tree.Ends(ends...); len(missing)+len(extra) > 0 {
+        t.Errorf("routes:\n  missing %q\n  extra   %q\ntree:\n%s", missing, extra, tree)
+    }
+}
+
+wantEnds(t, tree.Only("Player.swingSword"),
+    "Player.swingSword->Orc.hurt.Damaged",
+    "Orc.hurt->Orc.die.Died",
+    "Orc.die->Loot.drop.CommonDrop",
+    "Orc.die->Quest.onKill.Advanced",
+)
+```
+
+`Routes()` compares whole routes, from the root. Use it only where the root is the point.
+
+**A decision table**: one row per situation, the ends of the tree of one frame per row.
+
+```go
+{"hurt it flees, even in reach", orcHurtBelow - 1, orcReach - 0.2, []string{
+    "Flee->IsHurt.Succeeded",
+    "Flee->RunAway.Succeeded",
+}},
+```
+
+**Timing across frames**: find the leaves and compare their ticks.
+
+```go
+completed, opened := tree.Find("Completed")[0], tree.Find("Door.update.Opened")[0]
+if opened.Tick != completed.Tick+doorDelay { ... }
+```
+
+**How often, and for whom**: count `Find`, read the metadata.
+
+```go
+idle := tree.Find("Orc.think->Root->Idle.Succeeded") // 3 orcs x 10 frames = 30 leaves
+seen[l.Metadata["orc"]]++
+```
+
+### 4.4 A game that already exists
+
+A game that tells its page what happened through one helper can be watched with about fifteen lines, without passing a
+tree through every function:
+
+```go
+func (w *World) Step(in []Input) {
+    w.now = w.Fate.Here()                 // Fate is nil in normal play
+    defer w.Fate.Tick()
+    ...
+}
+
+func (w *World) emit(e Event) {
+    w.events = append(w.events, e)
+    w.now.Grow(e.Kind.String(), "thief", e.Thief, "guard", e.Guard)
+}
+```
+
+- Every route ends with the helper (`...->World.look->World.emit.Spotted`), and its beginning is still the way that led
+  there, so 4.1 and 4.2 work as they are. In one game this found two faults that its own tests had passed.
+- Grow a leaf too where a state changes without an event (`Guard.setState`): what happens often and tells nobody is
+  where faults hide.
+- A copy of the world that plays ahead (a bot's forecast) must have a nil tree, or it grows leaves of games that
+  never happened.
+- The price: `Branch` and `Fork` do not work through a stored handle (R1), so there are no names of states and no
+  causes that act later. For a game that is still to be written, pass the tree down (R1, R4).
 
 Route format, exactly:
 
@@ -535,11 +678,13 @@ Route format, exactly:
   `Tick->EnemyAI` match; `flee.Low` and `Tick->Enemy` do not, and a part cannot skip a step in the middle. The empty
   string matches nothing.
 - `Routes()` lists each different route **once**, in the order it first grew. Use `Find` or `Len` to count.
+- `Ends(end...)` matches the **last** part of a route, from the start of a name: for the route above
+  `EnemyAI.flee.LowHealth` and `LowHealth` are ends; `EnemyAI.flee` (not the end) and `ee.LowHealth` (half a name) are not.
 
 Mistakes to avoid in tests:
 
 - **A check that something did not happen passes for a wrong name too.** `!tree.HasRoute("Dor.update")` is always true.
-  Either compare the whole shape with `Routes()` (preferred), or add a positive check that uses the same names:
+  Either compare the ends of all its routes with `Ends` (preferred), or add a positive check that uses the same names:
 
   ```go
   if tree.HasRoute("Door") { t.Error("the door moved") }
@@ -731,9 +876,10 @@ games these numbers found faults that every test had passed:
 | `Spotted 96`, `Caught 82` | being seen meant being caught: nothing to play |
 | no `Scared`, no `Extinguished` at all | the fire did not matter: the game was over before it reached anybody |
 
-Look for a pair of opposite tags in the hundreds, a refusal in the dozens, a tag that never grows, and two tags that
-are always equal. Then find the place with the ticks: `rec.Find("Door.toggle.Closed")[100].Tick`, or the command of
-section 2.
+Look for a pair of opposite tags in the hundreds, a refusal in the dozens, a tag that never grows (`Never`), and two
+tags that are always equal (`SequelCounts`). Section 4.1 has the questions, says how to make them tests that fail by
+themselves, and why a second, clumsy bot must play too. Then find the place with the ticks:
+`rec.Find("Door.toggle.Closed")[100].Tick`, or the command of section 2, which reads the files of many games at once.
 
 **Ask why.** A count says what happened too often, never why. Before you print positions by hand, ask the tree:
 
@@ -743,6 +889,7 @@ section 2.
 | What did this one thing go through? | `rec.Where("animal", 8)`, in order: caught at 28 s, let out by a monkey at 33 s, again and again |
 | What happened just before? | `rec.Around("Fence.smash.Broken", 60, 0)` |
 | How did a game end that never finished? | `rec.Without("Idle").Last(30)` |
+| What came of it, and how soon? | `rec.Sequels("Latched", "col", "Unlatched")`: each time, by whom and after how many ticks |
 
 In one game a monkey opened a gate 57 times in ten missions. The leaves of one gate, in order, showed `Latched` by a
 keeper and, five seconds later, `Unlatched` by a monkey, every time: a rule was wrong, and every test had passed.
@@ -794,8 +941,10 @@ for _, back := range []int{900, 600, 300, 60} {     // 15 s, 10 s, 5 s and 1 s b
 - [ ] Sticks and bot directions are rounded to two decimals before the rules and the tape get them.
 - [ ] A game with a bot has a test that records the bot's games, logs `TagCounts` of them, and plays each again from
       its tape to the same end. You read the counts, and ask why with `CountsBy`, `Where` and `Around` (5.4).
+- [ ] The bots' games are played by a careful bot and by a clumsy one, with every number of players, and a test fails
+      by itself when an outcome never happens (`Never`) or always ends the same way (`SequelCounts`) (4.1).
 - [ ] Leaves carry the ID of what they are about in their metadata (`"orc", o.id`), so that `Where` can follow one thing.
 - [ ] A test plays the same game with a tree and with a nil tree and compares the results.
-- [ ] Tests compare whole shapes (`Routes()` on `Only`/`During`), print the tree on failure, and pair every
-      "did not happen" with a check that the names are right.
+- [ ] Tests assert the state, and a route only where the cause matters. They compare the ends of routes (`Ends` on
+      `Only`/`During`), print the tree on failure, and pair every "did not happen" with a check that the names are right.
 - [ ] Tests of code that uses goroutines sort the routes before comparing.

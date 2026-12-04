@@ -54,6 +54,10 @@ func (t *Tree) Counts() map[string]int
 func (t *Tree) TagCounts() map[string]int
 func (t *Tree) CountsBy(key string) map[string]int
 func (t *Tree) Find(route string) []*Leaf
+func (t *Tree) Sequels(from, same string, to ...string) []Sequel
+func (t *Tree) SequelCounts(from, same string, to ...string) map[string]int
+func (t *Tree) Never(routes ...string) []string
+func (t *Tree) Ends(ends ...string) (missing, extra []string)
 func (t *Tree) Only(route string) *Tree
 func (t *Tree) Without(route string) *Tree
 func (t *Tree) Tagged(tags ...string) *Tree
@@ -71,6 +75,12 @@ func (t *Tree) Start(v any) // begins a take at the current tick
 func (t *Tree) Input(v any) // the input of the current tick
 func (t *Tree) Takes() []*Take
 func (t *Tree) TakeAt(tick int) *Take
+
+type Sequel struct {
+    Leaf, Next *Leaf // Next is nil when nothing followed
+    To         string
+}
+func (s Sequel) Ticks() int
 
 type Take struct{ First, Last int }
 func (k *Take) ReadStart(into any) (bool, error)
@@ -154,7 +164,7 @@ Every function between the frame function and a `Grow` line is in the route: one
 
 So routes change when code is moved or a function is renamed, and tests that name those routes fail although the program behaves as before. That is accepted (decision 11). What keeps it cheap:
 
-- A test names the shortest part of a route that tells the cause apart (`Fire.spread->Tile.ignite.Ignited`). A function that is added above that part changes nothing for it. A comparison of whole routes (`Routes`) fails.
+- A test names the shortest part of a route that tells the cause apart (`Fire.spread->Tile.ignite.Ignited`). A function that is added above that part changes nothing for it. A comparison of whole routes (`Routes`) fails; one of their ends (`Ends`) does not.
 - A function whose name must not matter gets a name that stays, with `Branch`.
 - A helper that several causes share comes after its cause in the route, so the cause can still be named: `breathe->fall.Down`, `scorch->fall.Down`.
 
@@ -169,7 +179,7 @@ So routes change when code is moved or a function is renamed, and tests that nam
 
 ## Nil tree
 
-Every method works on a nil `*Tree`. `Grow`, `Tick`, `Start` and `Input` do nothing; `Here`, `Branch`, `Fork`, the filters (`Only`, `Without`, `Tagged`, `Where`, `During`, `Around`, `First`, `Last`, `Filter`), `Takes` and `TakeAt` return nil; reads return nothing (`Counts`, `TagCounts` and `CountsBy` an empty map); `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
+Every method works on a nil `*Tree`. `Grow`, `Tick`, `Start` and `Input` do nothing; `Here`, `Branch`, `Fork`, the filters (`Only`, `Without`, `Tagged`, `Where`, `During`, `Around`, `First`, `Last`, `Filter`), `Takes` and `TakeAt` return nil; reads return nothing (`Counts`, `TagCounts`, `CountsBy` and `SequelCounts` an empty map; `Never` all the routes it was given; `Ends` all the ends as missing); `String` returns `(empty tree)`; `Dump` returns nil. A game that does not record leaves its tree nil.
 
 The cost of `Grow` on a nil tree is a nil check, plus whatever the Go compiler does to pass the arguments: a number passed as metadata is boxed, which allocates 8 bytes.
 
@@ -202,6 +212,12 @@ For the leaf `Game.Tick->EnemyAI.decide->EnemyAI.flee.LowHealth`:
 **`CountsBy(key)`** returns how often each value stands under a key of the metadata: by whom, of which kind, at which place. Leaves without the key are not counted. A key of the result is the value as text: a string as it is, anything else as the JSON that `Dump` writes for it, so `3` and `3.0` are both `"3"`. On one outcome: `tree.Only("Elephant.startle.Startled").CountsBy("by")`.
 
 **`Find(route)`** returns the leaves whose route matches, in the order they grew: to count, to read metadata, to compare ticks.
+
+**`Sequels(from, same, to...)`** asks what came of each leaf along the route `from`. For each of them, in the order they grew, it gives the first leaf that grew after it (in a later tick, or later in the same one) along one of the routes `to`; `To` names the first of the routes `to` that this leaf is along. `same` is a key of the metadata: only a leaf with an equal value under it follows, compared as `Where` compares, and a leaf along `from` without the key is left out. With `same` empty any leaf follows. Without routes `to` the next leaf of any kind follows, and `To` is its tag. A sequel does not cross the start of a take: the tree takes the ticks at which `Start` was called from its tape, so a tree that a filter returned, which has no tape, looks on. Each leaf is answered by itself, so one leaf can be the `Next` of several. `Sequel.Ticks` is the ticks between the two, and -1 when nothing followed. **`SequelCounts`** counts the values of `To`; the key `""` counts the leaves that nothing followed.
+
+**`Never(routes...)`** returns those of the routes along which no leaf grew, in the order given. A tag is a route, so a game hands it the list of its tags.
+
+**`Ends(ends...)`** compares the routes of `Routes` with ends: an end matches a route that ends with it, from the start of a name (the start of the route, or after `.` or `->`). It returns the ends that match no route, in the order given, and the routes that no end matches, in the order of `Routes`. An empty end matches nothing. One end may match several routes.
 
 **Filters** return a new tree with a part of the leaves, in the order they grew. The result is a copy: leaves grown later on either tree do not appear on the other. They combine, each cutting what the one before it left: `tree.Only("Door").Where("col", 15).During(60, 120).Routes()`.
 
@@ -392,3 +408,7 @@ Decided after the first release:
 14. **A command.** `cmd/destiny` (since v0.4.0) prints the leaves of a file with their ticks, or the counts of its routes. Finding the tick of a leaf is the first step of every replay, and should not need a program.
 15. **Asking by metadata.** `Where`, `CountsBy` and the other filters (since v0.5.0). In a third game the counts said what happened too often and never why. The reason was in the metadata and in the order of the leaves: who startled the elephants (`CountsBy`), what one tiger and one gate went through (`Where`, `Tagged`), what came just before a fence broke (`Around`), how a game that hung ended (`Last`). Each of these was a small program written for the occasion. Values are compared as JSON because the question is asked of recordings as often as of live trees. The filters stay methods that return trees, so that everything that reads a tree reads a part of one.
 16. **The command cuts, and reads packed files.** Since v0.5.0 `cmd/destiny` has a flag for each filter and `-by KEY` for `CountsBy`, and reads a file that was written through gzip. A game that records should pack (a recording became twenty times smaller), so a command that reads only plain files is always one step short. A packed file that was flushed and never closed, of a game that was killed or still runs, is read to its last flush without an error; one that is cut anywhere else is printed as far as it goes and is an error. `Load` itself does not unpack: it reads a reader, and the game that packed the file wraps it.
+17. **Questions about whole games.** `Sequels`, `SequelCounts` and `Never` (since v0.6.0). A fourth game was built twice, once with this package and once without. A tree added to the second build afterwards found two faults that its tests had passed, both by questions that had to be programmed by hand each time: what came of each `Spotted` for the same thief (caught 412 times, never lost), and which outcomes never happened in 108 games. Both are now one call, so that they can stand in a test that fails by itself. A sequel stays within a take because several games are played on one tree.
+18. **Ends.** `Ends` (since v0.6.0) compares the ends of routes. In the first build of that game, moving the body of one function made 34 of 102 tests fail with no fault: they compared routes from the root. In the build without this package no test failed. Every game had written its own helper to compare ends.
+19. **The command reads many files, and asks the new questions.** Since v0.6.0 `cmd/destiny` takes several files and adds their counts, with `-tags`, `-from`/`-to`/`-same` and `-never`. The faults were found in the sums over dozens of games, and one file a game is how they are recorded. The last argument is a route when no file has that name, so that `destiny FILE ROUTE` still works.
+20. **The guide leads with watching.** The same comparison showed what the package is for: its tests of single rules noticed a changed number about as often as tests of state alone (23 of 25 against 20), and broke far more often. What only the tree gave was the count over whole games, and the cause in a route. The guide says so first, tells tests to assert state, and shows how a game that exists gets a tree with one `Grow` in the helper that tells its events.
