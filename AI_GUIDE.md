@@ -4,7 +4,8 @@ Read this whole file before writing code that uses this package. Every rule belo
 building the two games in [`examples`](examples) and three larger games after them, one of which was built a second time without
 this package to compare.
 
-This guide is for **v0.6.1**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11).
+This guide is for **v0.6.2**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11). R13 and "What the tree does not see"
+are new in v0.6.2; the code of the package is that of v0.6.1.
 
 ## 1. Mental model
 
@@ -38,6 +39,26 @@ moved and routes change, many tests fail with no fault in the game: update them 
 and counts that nobody had read lay there until somebody looked. So the test package keeps a **ledger** that fails the
 whole run when a route grew that no test asserted (4.3), and the counts of the bots' games are tests that fail by
 themselves (4.1).
+
+### What the tree does not see
+
+A tree holds what the code reported with `Grow`. A fault that grows no leaf is not in it, and a ledger that passes says
+nothing about it. Three kinds were found, in games whose every route had a test:
+
+- **A rule that nobody asked for.** In one game the thieves walked through the pedestals and the statues. The spec said
+  that only walls stop a body, the code did what the spec said, and every test passed. No leaf was missing, because
+  there was no rule that could grow one. It was found by playing.
+- **State that is not an outcome.** Where a body may stand is state. A body that walks grows no leaf, so a body that
+  walks through a fence grows none either. In another game only the players had a test that walks them into a fence;
+  the animals and the visitors had none.
+- **The picture against the rules.** A thing that is drawn as a solid thing, and that the rules let everybody walk
+  through. A bot does not look at the picture, and a screenshot stands still.
+
+So:
+
+- a body that is stopped **grows a leaf** (R13), and the tree can then say what stops whom, and for how long;
+- the bots' games compare **what stops a body with what the game draws** (4.1);
+- the tests of the rules check **the state that no leaf holds**: after every step, nobody stands in what is solid (4.3).
 
 ## 2. Complete API
 
@@ -472,6 +493,65 @@ More:
 - Measure a step with a nil tree and with a tree before you trust either number. When the recorded step seems slow,
   profile it: `runtime.Callers` at the top means handles in a loop.
 
+### R13. A body that is stopped grows a leaf, in every frame in which it is stopped.
+
+Walking grows no leaf, so the tree does not know where a body can stand (section 1). Make being stopped an outcome:
+the tag `Blocked`, grown by the function that moved the body, once for each thing that stopped it.
+
+```go
+// The function that works out the move says what stopped the body: nothing, one thing, or two in a corner.
+func (w *World) slide(from, move Vec, radius float64) (to Vec, hits []Tile)
+
+// RIGHT: the function that moved the body grows the leaf, in every step in which the body was stopped
+func (k *Keeper) walk(fate *destiny.Tree, w *World, in Input) {
+    pos, hits := w.slide(k.pos, in.Move.Scale(keeperSpeed*stepTime), bodyRadius)
+    k.pos = pos
+    for _, at := range hits {
+        fate.Grow("Blocked", "seat", k.seat, "by", w.kind(at).String(), "col", at.Col, "row", at.Row,
+            "x", k.pos.X, "y", k.pos.Y)
+    }
+}
+// World.Step->Keeper.act->Keeper.walk.Blocked   seat=1 by=Fence col=9 row=1 x=8.65 y=1.5
+
+// WRONG: a leaf for the first step of a contact only. The field is there for the tree alone (R10), and the count no
+// longer says for how long the body was stopped.
+if len(hits) > 0 && !k.touching {
+    fate.Grow("Blocked", ...)
+}
+k.touching = len(hits) > 0
+```
+
+- **In every frame, not only in the first.** A body that leans on a wall for a second grows sixty leaves. The owner of
+  this package decided so, and does not mind how large the tree becomes. The number of the leaves is then the time for
+  which the body was stopped, a bot that is stuck shows in the counts, and no field remembers a contact for the sake
+  of the tree.
+- **Every function that moves a body grows it**: that of the players, of each creature, of what is carried, pushed,
+  dragged or thrown. Each is a route, and has a test of its own (4.3). Grow in the function that moved the body (R4)
+  and not in the one that works out the move: the route then says who walked.
+- **`by` is the kind of the thing**, from a small, fixed set (R3): `Wall`, `Fence`, `Water`, `Gate`. Keep the kinds that
+  stop a body as a list beside the rules, as the tags are kept (`sim.Solids`). The tests of 4.1 need it.
+- **Another body is a thing too.** Where bodies stop each other, the leaf says so: `"by", "Guard", "guard", g.id`. Where
+  the rules let bodies pass through each other, nothing grows. Write that decision in the spec.
+- The metadata holds who was stopped, by what, where that thing is (or which one it is), and where the body stands
+  afterwards (R7).
+- A thing that the rules let a body walk through grows nothing. That is a decision as well, and the test of 4.1 makes
+  somebody write it down.
+
+**Live with the many leaves:**
+
+- A test that compares all the leaves of a scene, and is not about a collision, reads `tree.Without("Blocked")`. Do not
+  move the bodies of a test away from the walls to keep its tree small.
+- In the counts of whole games `Blocked` is larger than everything else. Read `all.Without("Blocked").TagCounts()` for
+  what happened, and `all.Tagged("Blocked").CountsBy("by")` for what stopped a body.
+- The routes stay few: one for each function that moves a body. The ledger asks for a test of each route, not of each
+  leaf.
+- A game that records dumps regularly (R9) and writes through gzip: a recording has many more leaves than before.
+- `Grow` walks the stack for every leaf (1.3 µs and more). Measure a recorded step in which many bodies stand against
+  walls (R12). On a nil tree every number in the metadata is still boxed (8 bytes each): measure that too, in a game in
+  which hundreds of bodies are stopped in every frame.
+- A game that has recordings gets leaves that they do not hold, so their replays diverge (5.2). Raise the number of the
+  rules (5.4) and record again.
+
 ## 4. Asking the tree
 
 ### 4.1 Whole games: let bots play, count, and make the counts tests
@@ -535,6 +615,53 @@ for tag, n := range all.Tagged("HandsFull", "NothingInReach", "InTheWay").TagCou
 - **Every route that a bot's game takes has a test of its own.** Give the tree of the bots' games to `watch` (4.3): the
   ledger then fails the run for every route that only a bot found, until a test asserts it.
 - The command asks the same questions of files without a line of code (section 2).
+
+**What stops a body is a question of its own** (R13). `Blocked` grows in every frame of a contact, so it is counted
+apart from the rest, and three tests are made of it:
+
+```go
+stopped := all.Tagged("Blocked")
+
+// 1. Everything that the rules call solid stopped somebody. sim.Solids is the list of those kinds, beside the rules.
+by := stopped.CountsBy("by")
+for _, kind := range sim.Solids {
+    if by[kind] == 0 {
+        t.Errorf("no body was ever stopped by a %s", kind)
+    }
+}
+
+// 2. Every function that moves a body was stopped. A creature that walks through fences never grows its route.
+if never := stopped.Never("Keeper.walk", "Keeper.carry", "Goat.run", "Tiger.run", "Visitor.step"); len(never) > 0 {
+    t.Errorf("never stopped by anything: %v", never)
+}
+```
+
+```go
+// 3. In the package that draws, which knows the rules and the models: a thing that is drawn standing on the floor
+// either stops a body, or is listed here with the reason why it does not. It fails both ways.
+var walkedThrough = map[string]string{
+    "Rubble": "a broken fence lies flat",
+    "Food":   "a heap that an animal eats",
+}
+
+for _, kind := range stage.Standing { // every kind of model that has a height
+    _, through := walkedThrough[kind]
+    if slices.Contains(sim.Solids, kind) == through {
+        t.Errorf("%s: is it solid, or is it walked through?", kind)
+    }
+}
+```
+
+- The third test is the one that finds **a rule that nobody asked for** (section 1). The list of what is walked through
+  is short, every line of it has a reason, and the owner reads it. In the game of the thieves it would have held the
+  pedestals, the statues, the vases and the crates, and somebody would have asked why.
+- The list of what is drawn comes from the package that draws, never from the spec: the spec is what may be wrong.
+- Read who was stopped as well (`stopped.CountsBy("seat")`, or the key of your bodies), and by which one thing
+  (`stopped.Where("seat", 2).CountsBy("col")`). Thousands of leaves for one body are minutes against a wall. In one game
+  four bots lost three of 24 games because they were stuck, which was found by reading the last leaves of the games
+  that were lost. With `Blocked` it is in the counts of every game.
+- A game whose bodies pass through each other has no `Blocked` by a body. When that looks wrong on the screen it is the
+  same fault as the pedestals: decide it in the spec.
 
 ### 4.2 Why did it happen?
 
@@ -726,6 +853,9 @@ FAIL
 | **A replay** | a recorded game played again from its tape: `Diverged` is nil and the end is the same (5.2) |
 | **A moment** | back to a tick before a leaf, other inputs, and the leaf does not grow (5.4) |
 | **Whole games of bots** | counts, `Never`, `SequelCounts`, for every bot and every number of players (4.1) |
+| **A body is stopped** | the `Blocked` leaf of every function that moves a body, by every kind of thing that stops one, in every frame of the contact, with where the body stands afterwards (R13) |
+| **Nobody stands in what is solid** | after every step of a long wild game and of the bots' games, no body overlaps a thing that stops it. A test of state: no leaf holds it |
+| **The picture and the rules agree** | every kind of thing that is drawn standing on the floor stops a body, or is in the list of what is walked through, with its reason (4.1) |
 
 **A decision table**: one row per situation, the routes of one frame per row.
 
@@ -748,6 +878,19 @@ if opened.Tick != completed.Tick+doorDelay { ... }
 ```go
 idle := tree.Find("Orc.think->Root->Idle.Succeeded") // 3 orcs x 10 frames = 30 leaves
 seen[l.Metadata["orc"]]++
+```
+
+**Nobody stands in what is solid**: a test of state, in the loop of every long game. The tree cannot make it.
+
+```go
+for w.state == Playing && w.steps < limit {
+    w.Step(bot(w))
+    for _, b := range w.Bodies() {
+        if at, in := w.overlaps(b); in { // the body is in a thing that stops it
+            t.Fatalf("step %d: %v stands in the %s at %v", w.steps, b, w.kind(at), at)
+        }
+    }
+}
 ```
 
 `Ends` compares only the ends of routes. Use it outside the tests of the rules, where the way to the rules is not the
@@ -1067,5 +1210,13 @@ for _, back := range []int{900, 600, 300, 60} {     // 15 s, 10 s, 5 s and 1 s b
 - [ ] Every leaf carries the parameters of its decision and its result in its metadata (R7).
 - [ ] Every cause of an outcome, every refusal and every side of every decision has its own test, with values at the
       edge. The table of kinds in 4.3 was gone through, and no kind was left out to save work.
+- [ ] Every function that moves a body grows `Blocked` in every frame in which the body is stopped, with who, by what
+      kind of thing, where, and where the body stands afterwards. No field remembers a contact for the tree (R13).
+- [ ] The kinds of things that stop a body are a list beside the rules. A test of the bots' games fails when one of them
+      never stopped anybody, or when a function that moves a body was never stopped (4.1).
+- [ ] A test in the package that draws fails for a thing that is drawn standing on the floor and is neither solid nor in
+      the list of what is walked through, with its reason (4.1).
+- [ ] A test checks after every step of the bots' games that no body stands in what is solid (4.3).
+- [ ] The spec says for every thing whether it stops bodies, and whether bodies stop each other.
 - [ ] Tests print the tree on failure, and pair every "did not happen" with a check that the names are right.
 - [ ] Tests of code that uses goroutines sort the routes before comparing.

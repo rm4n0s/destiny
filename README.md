@@ -148,6 +148,18 @@ all.Never(sim.Tags...)                                      // [CoinThrown Switc
 
 `Sequels` pairs each leaf with the next one for the same value of a metadata key, within one game. `Never` takes the list of everything the game can grow. Both belong in a test of the bots' games, so that it fails by itself when an outcome never happens or always ends the same way. Let a clumsy bot play beside the good one: a bot that is never seen cannot show what happens to somebody who is.
 
+### Know what the tree does not see
+
+A tree holds what the code reported. A rule that nobody asked for grows no leaf: in one game thieves walked through pedestals, the spec said that only walls stop a body, and every test passed. So a body that is stopped grows a leaf too, in every frame in which it is stopped:
+
+```go
+fate.Grow("Blocked", "seat", k.seat, "by", "Fence", "col", 9, "row", 1, "x", k.pos.X, "y", k.pos.Y)
+
+all.Tagged("Blocked").CountsBy("by") // what stopped a body, and for how many frames: by fences, walls, water
+```
+
+A test of the bots' games then fails when a solid thing never stopped anybody, and another fails when a thing is drawn standing on the floor and is neither solid nor listed as walked through, with the reason. The [guide](AI_GUIDE.md) has both (R13, 4.1).
+
 ### Carry a path to a goroutine, or to a later frame
 
 A goroutine's stack does not contain the function that started it, and an event that is handled later does not contain the function that sent it. `Fork` keeps the path:
