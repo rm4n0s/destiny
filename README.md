@@ -95,6 +95,44 @@ A route is the functions from the root of the tree to the leaf, joined by `->`, 
 
 Test every route: the whole route, every value in the metadata of its leaf, and the state of the game afterwards. The [guide](AI_GUIDE.md) has a ledger for the test package that fails the run when a route grew that no test asserted. Tests that name whole routes fail when code is moved, although the game is as before; they are then updated.
 
+### Event route coverage
+
+Run the following from a module that uses this version of Destiny. The command runs Go tests with the
+`destiny_routes` build tag. It never launches your application's `main`.
+
+```sh
+go run github.com/rm4n0s/destiny/cmd/destiny routes ./...
+go run github.com/rm4n0s/destiny/cmd/destiny routes -missing -check ./...
+go run github.com/rm4n0s/destiny/cmd/destiny routes -json ./... > routes.json
+```
+
+Try both reports in this checkout.
+
+```sh
+go run ./cmd/destiny routes ./internal/routes/testdata/game
+go run ./cmd/destiny routes -check ./internal/routes/testdata/covered
+```
+
+The [first suite](internal/routes/testdata/game/main_test.go) passes. These excerpts show where it needs more checks. The command also lists the tests that can reach each site.
+
+```text
+  not run  Round.Step.Lost  internal/routes/testdata/game/rules/rules.go:14
+  ran      play->release.Released  internal/routes/testdata/game/main.go:19
+  checked  release.Released  internal/routes/testdata/game/main.go:19
+```
+
+Exercise the losing case. In the test of `play`, ask for `play->release.Released` on its live tree before dumping it.
+Checking `release.Released` in a separate test only covers the direct call. The [second suite](internal/routes/testdata/covered/main_test.go)
+checks every discovered route from tests and `main`.
+
+A **checked** route has a successful exact `HasRoute`, `Find` or `Only` query from a test file on a live leaf.
+Verify the answer, metadata and state in the test. The inventory follows direct calls in the active build.
+Dynamic dispatch, carried handles and recursion can leave gaps or produce extra candidate paths. Review the
+observed routes too. See [AI_GUIDE.md](AI_GUIDE.md#check-every-event-route-from-tests-and-main) for the limits.
+
+`-check` fails on an empty report, unchecked routes or inventory gaps. `-missing` filters rows only. `-limit N` bounds function visits
+per entry point (default 10,000). Test diagnostics go to stderr. A failing suite aborts the report.
+
 ### Name the parts that the call stack cannot tell apart
 
 A scene graph or a behaviour tree is walked by one function that calls itself, so every route would read `run->run->run`. `Branch` gives the calling function a name in the routes below it:

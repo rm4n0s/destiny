@@ -136,6 +136,7 @@ func (t *Tree) Grow(tag string, metadata ...any) {
 	l.Tick = c.tick
 	c.leaves = append(c.leaves, l)
 	c.mu.Unlock()
+	routeGrew(l)
 }
 
 // Branch returns a handle for a named part of the tree. In the routes of what
@@ -366,6 +367,7 @@ func (l *Leaf) Route() string {
 // match "Game.Tick->EnemyAI.decide->EnemyAI.flee.LowHealth", while "flee.Low"
 // and "Tick->Enemy" do not. An empty route matches nothing.
 func (l *Leaf) HasRoute(route string) bool {
+	routeAsked(l, route)
 	return matchRoute(l.Route(), route)
 }
 

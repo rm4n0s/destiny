@@ -1,0 +1,241 @@
+package routes
+
+import (
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+type graph struct {
+	dir   string
+	files *token.FileSet
+	funcs map[string]*function
+}
+
+type function struct {
+	name                 string
+	test, root, scaffold bool
+	site                 location
+	calls                []call
+}
+
+type call struct {
+	to, tag, problem string
+	deferredCall     bool
+	site             location
+	// A handle made before this call changes the path of its leaves.
+	handle
+}
+
+type handle struct {
+	reset, branch string
+}
+
+type location struct {
+	File string `json:"file"`
+	Line int    `json:"line"`
+}
+
+func (g *graph) site(pos token.Pos) location {
+	p := g.files.Position(pos)
+	return relative(g.dir, p.Filename, p.Line)
+}
+
+func relative(dir, file string, line int) location {
+	if name, err := filepath.Rel(dir, file); err == nil {
+		file = name
+	}
+	return location{filepath.ToSlash(file), line}
+}
+
+func isTest(fn *types.Func) bool {
+	name, ok := strings.CutPrefix(fn.Name(), "Test")
+	r, _ := utf8.DecodeRuneInString(name)
+	args := fn.Signature().Params()
+	return ok && !unicode.IsLower(r) && args.Len() == 1 && args.At(0).Type().String() == "*testing.T"
+}
+
+func named(t types.Type) *types.Named {
+	if t == nil {
+		return nil
+	}
+	t = types.Unalias(t)
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
+	}
+	n, _ := t.(*types.Named)
+	return n
+}
+
+func identity(fn *types.Func) (string, string) {
+	name := fn.Name()
+	if r := fn.Signature().Recv(); r != nil {
+		if n := named(r.Type()); n != nil {
+			name = n.Obj().Name() + "." + name
+		}
+	}
+	return fn.Pkg().Path() + "." + name, name
+}
+
+func callee(info *types.Info, expr ast.Expr) *types.Func {
+	for {
+		switch v := ast.Unparen(expr).(type) {
+		case *ast.IndexExpr:
+			expr = v.X
+		case *ast.IndexListExpr:
+			expr = v.X
+		case *ast.SelectorExpr:
+			expr = v.Sel
+		case *ast.Ident:
+			fn, _ := info.Uses[v].(*types.Func)
+			return fn
+		default:
+			return nil
+		}
+	}
+}
+
+func literal(info *types.Info, c *ast.CallExpr) string {
+	if len(c.Args) > 0 {
+		if v := info.Types[c.Args[0]].Value; v != nil && v.Kind() == constant.String {
+			return constant.StringVal(v)
+		}
+	}
+	return ""
+}
+
+// Follow simple local handles, including t.Here().Grow and independent
+// branches in one function. A handle stored in an object can also carry a
+// prefix from an earlier frame. Only the test run knows that prefix.
+type handles map[types.Object]handle
+
+func (h handles) lookup(info *types.Info, expr ast.Expr) handle {
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		return h[info.ObjectOf(e)]
+	case *ast.CallExpr:
+		target := callee(info, e.Fun)
+		if target == nil || target.Pkg() == nil {
+			return handle{}
+		}
+		id, _ := identity(target)
+		if id == library+".NewTree" {
+			return handle{reset: "new"}
+		}
+		sel, ok := e.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return handle{}
+		}
+		base := h.lookup(info, sel.X)
+		switch id {
+		case library + ".Tree.Here":
+			return handle{reset: "here"}
+		case library + ".Tree.Branch":
+			name := literal(info, e)
+			if name == "" {
+				name = "*"
+			}
+			base.branch = step(base.branch, name)
+			return base
+		case library + ".Tree.Fork":
+			return base
+		}
+	}
+	return handle{}
+}
+
+func (h handles) assign(info *types.Info, lhs ast.Expr, rhs ast.Expr) {
+	if id, ok := lhs.(*ast.Ident); ok && isTree(info.TypeOf(rhs)) {
+		h[info.ObjectOf(id)] = h.lookup(info, rhs)
+	}
+}
+
+// A call graph gives possible calls, including both arms of a conditional.
+// Closures are separate steps. Test helpers and subtests are entry scaffolding.
+func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
+	local := handles{}
+	returned := map[*ast.FuncLit]bool{}
+	closures := 0
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ReturnStmt:
+			// A returned callback executes at its eventual call site.
+			for _, result := range x.Results {
+				if lit, ok := result.(*ast.FuncLit); ok {
+					returned[lit] = true
+				}
+			}
+		case *ast.AssignStmt:
+			if len(x.Lhs) == len(x.Rhs) {
+				for i, v := range x.Rhs {
+					local.assign(info, x.Lhs[i], v)
+				}
+			}
+		case *ast.ValueSpec:
+			if len(x.Names) == len(x.Values) {
+				for i, v := range x.Values {
+					local.assign(info, x.Names[i], v)
+				}
+			}
+		case *ast.FuncLit:
+			closures++
+			name := fn.name + ".func" + strconv.Itoa(closures)
+			key := "closure:" + strconv.Itoa(int(x.Pos()))
+			child := &function{name: name, test: fn.test, site: g.site(x.Pos())}
+			// A subtest starts a new testing goroutine.
+			if sig, ok := info.TypeOf(x).(*types.Signature); ok && fn.test && sig.Params().Len() == 1 {
+				child.scaffold = sig.Params().At(0).Type().String() == "*testing.T"
+			}
+			g.funcs[key] = child
+			g.scan(info, child, x.Body)
+			fn.calls = append(fn.calls, call{to: key, site: child.site, deferredCall: returned[x]})
+			return false
+		case *ast.CallExpr:
+			c := call{site: g.site(x.Pos())}
+			treeArg := false
+			for _, arg := range x.Args {
+				if isTree(info.TypeOf(arg)) {
+					treeArg = true
+					c.handle = local.lookup(info, arg)
+					break
+				}
+			}
+			target := callee(info, x.Fun)
+			if target == nil || target.Pkg() == nil {
+				if _, ok := info.TypeOf(x.Fun).(*types.Signature); treeArg && ok {
+					c.problem = "indirect call with a tree"
+					fn.calls = append(fn.calls, c)
+				}
+				return true
+			}
+			id, _ := identity(target)
+			if id == library+".Tree.Grow" {
+				if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+					c.handle = local.lookup(info, sel.X)
+				}
+				c.tag = literal(info, x)
+				if c.tag == "" {
+					c.problem = "dynamic Grow tag"
+				}
+			} else {
+				c.to = id
+				if r := target.Signature().Recv(); treeArg && r != nil && types.IsInterface(r.Type()) {
+					c.problem = "interface call with a tree"
+				}
+			}
+			fn.calls = append(fn.calls, c)
+		}
+		return true
+	})
+}
+
+func isTree(t types.Type) bool {
+	n := named(t)
+	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == library && n.Obj().Name() == "Tree"
+}

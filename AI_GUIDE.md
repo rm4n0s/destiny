@@ -4,8 +4,8 @@ Read this whole file before writing code that uses this package. Every rule belo
 building the two games in [`examples`](examples) and three larger games after them, one of which was built a second time without
 this package to compare.
 
-This guide is for **v0.6.2**. `Inline`, which v0.2.0 and v0.3.0 had, is gone (R11). R13 and "What the tree does not see"
-are new in v0.6.2; the code of the package is that of v0.6.1.
+This guide describes the working tree. The route coverage command needs a version of Destiny with the
+`destiny_routes` build tag in the project under test. Releases through v0.6.2 predate the command.
 
 ## 1. Mental model
 
@@ -26,7 +26,7 @@ So: **pass the tree down as an argument, and grow a leaf in the function where t
 
 1. **Test every route.** Every route that the game can take has a test. The test asserts the **whole route**, **every
    value** in the metadata of its leaf, and **the state** of the game afterwards. A leaf carries the parameters that the
-   decision was made from and its result (R7), so that a test can check them. Section 4.3.
+   decision was made from and its result (R7), so that a test can check them. Run `destiny routes -missing -check ./...` as described in section 4.3.
 2. **Watch whole games.** Bots play, the tree counts, and the counts are tests too. Every route that a bot's game takes
    has a test of its own as well. Section 4.1.
 3. **Ask why** when a count is odd. Section 4.2.
@@ -738,6 +738,54 @@ func TestASwingThatKills(t *testing.T) {
 }
 ```
 
+#### Check every event route from tests and main
+
+From the module you are testing, **run this after adding or changing any outcome, its callers or its tests**.
+
+```sh
+go run github.com/rm4n0s/destiny/cmd/destiny routes ./...
+go run github.com/rm4n0s/destiny/cmd/destiny routes -missing -check ./...
+```
+
+With the command installed, use `destiny routes`. For one package use `destiny routes ./combat`. For a script use
+`destiny routes -json ./...` and read stdout. The tool runs the selected Go tests once with recording enabled in
+the library and the result cache disabled. Use it only in a project whose tests you trust. Tests still have to
+create a tree and pass it into the rules. A failed suite produces diagnostics on stderr and no coverage verdict.
+
+Read the **test** and **main** sections separately. The command follows direct calls from test functions and
+`main` in the active Go build. It never starts the game. A main row shows the entry chain after `via`. Its status
+describes the **recorded path** a test exercised. For example, when `main` creates the tree and calls `play`,
+the chain `main->play->release` can produce the route `play->release.Released`. On a test row, `possible in`
+lists candidate tests from the source graph. The route status combines evidence from the whole suite.
+
+- **not run** — Write a case that enters through the named caller and reaches the event. Check what happens
+  on both sides of the deciding condition. A test of `release` on its own cannot exercise `play->release.Released`.
+- **ran** — A live leaf grew. Add an exact check in the test that grew it. Use the `grew` helper below with
+  the full expected path and metadata, then assert the resulting game state. For instance, if releasing a batch
+  records its ID and makes it available again, check both facts.
+
+  ```go
+  grew(t, tree, "play->release.Released", "batch", 7)
+  if batch.busy { t.Error("batch 7 is still busy") }
+  ```
+
+- **checked** — A successful whole-route query in a `_test.go` file matched a live leaf at this grow site.
+  The command recognizes `tree.HasRoute`, `leaf.HasRoute`, `tree.Find` and `tree.Only`. A tag or suffix, a
+  printed route, a string in source, a query against a loaded recording, and a comparison of `Routes()`
+  alone give no credit. The tool can see the query. It cannot prove you used the answer or checked the
+  metadata and state. Never discard an answer or derive the expected route from the leaf being tested.
+- **gap** — Inspect the location. Add tests for unreachable grow sites. For dynamic tags, recursive paths
+  and callbacks, use the ledger and bot runs to check the actual routes. Increase `-limit` if a search was
+  cut short. Report any remaining gaps explicitly. Do not remove a branch or weaken a check to silence them.
+
+The inventory approximates Go control flow. It can include infeasible paths and miss callbacks through interfaces,
+reflection, stored functions or an external engine. Handles passed through fields or a delayed `Fork` can produce
+a different prefix at runtime. Review both the predicted path and the observed leaves. A clean report covers the
+routes the tool found. Keep the ledger, state assertions, bot tests and checks for missing rules.
+
+`-missing` hides checked lines and preserves totals. `-check` fails for an empty inventory, unchecked routes or gaps.
+Run the whole module again before reporting the result. See the [two sample reports](README.md#event-route-coverage).
+
 **The ledger: no route without a test.** These helpers go into the test package of the rules. `grew` asserts one leaf
 and notes that its route has a test. `watch` notes every route that grows on a tree. `TestMain` fails the run when a
 route grew that no test asserted, or when a tag of the rules grew in no test at all. This code was run as it stands.
@@ -1204,6 +1252,8 @@ for _, back := range []int{900, 600, 300, 60} {     // 15 s, 10 s, 5 s and 1 s b
       by itself when an outcome never happens (`Never`) or always ends the same way (`SequelCounts`) (4.1).
 - [ ] Leaves carry the ID of what they are about in their metadata (`"orc", o.id`), so that `Where` can follow one thing.
 - [ ] A test plays the same game with a tree and with a nil tree and compares the results.
+- [ ] Run `destiny routes -missing -check ./...` (§4.3). Inspect routes from both tests and main and report
+      any remaining inventory gaps. Check metadata and resulting state in the tests.
 - [ ] **Every route that the game can take has a test** that asserts the whole route, every value of its metadata and
       the state afterwards. The test package has the ledger of 4.3, every tree is watched (the bots' too), and
       `go test` passes with it: no route without a test, no tag that no test grows.

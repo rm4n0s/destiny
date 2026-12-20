@@ -95,7 +95,9 @@ func routeMatcher(route string) func(*Leaf) bool {
 // Leaf.HasRoute). Use it to look at one part of a tree: the routes below one
 // function, or the leaves with one tag.
 func (t *Tree) Only(route string) *Tree {
-	return t.Filter(routeMatcher(route))
+	out := t.Filter(routeMatcher(route))
+	routesSelected(out, route)
+	return out
 }
 
 // Without returns a tree without the leaves whose route has the given route: the

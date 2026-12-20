@@ -1,4 +1,5 @@
-// Command destiny reads a recording that Tree.Dump wrote and prints what is in it: the leaves with the ticks they grew in, or how
+// Command destiny checks Go event routes with "destiny routes [packages]"
+// or reads a recording that Tree.Dump wrote and prints what is in it: the leaves with the ticks they grew in, or how
 // often each route or each value of a metadata key grew.
 //
 //	destiny FILE... [ROUTE]           every leaf, or those along a route: its tick, its route and its metadata
@@ -18,6 +19,7 @@ import (
 	"bufio"
 	"cmp"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -29,6 +31,7 @@ import (
 	"strings"
 
 	"github.com/rm4n0s/destiny"
+	"github.com/rm4n0s/destiny/internal/routes"
 	"github.com/rm4n0s/errors"
 )
 
@@ -40,6 +43,7 @@ const (
 )
 
 const usage = `usage: destiny [flags] FILE... [ROUTE]
+       destiny routes [flags] [packages]  check event route coverage (see routes -h)
 
 Prints every leaf of a recording, or those along ROUTE: its tick, its route and its metadata.
 A FILE is what Tree.Dump wrote, plain or packed with gzip. With several files, the recordings of
@@ -242,6 +246,13 @@ func (o *options) cut(tree *destiny.Tree) *destiny.Tree {
 
 // run prints what the arguments ask for.
 func run(args []string, out io.Writer) error {
+	if len(args) > 0 && args[0] == "routes" {
+		dir, err := os.Getwd()
+		if err != nil {
+			return errors.NewErr("RoutesWorkingDirectory", err)
+		}
+		return routes.Run(context.Background(), dir, args[1:], out, os.Stderr)
+	}
 	o, files, err := parse(args)
 	if errors.Is(err, flag.ErrHelp) { // -h was asked for: it is no mistake
 		if _, err := fmt.Fprintln(out, usage); err != nil {

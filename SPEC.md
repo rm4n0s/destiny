@@ -376,6 +376,16 @@ A `Tree` is safe for concurrent use. One mutex guards the leaves, the tick and t
 
 Leaves grown on another goroutine arrive in the slice of leaves when that goroutine runs. Their place among the leaves of other goroutines, and the tick they fall in when a frame ends meanwhile, are not fixed. Tests of such code compare sorted routes.
 
+## Event route coverage
+
+Run `destiny routes [flags] [packages]` in a Go project that uses Destiny. The default package pattern is `./...`. The command inventories possible event routes, runs the Go tests and compares them with evidence from that run. It never launches the program's `main`. Existing recording commands continue to read files.
+
+- Report routes reachable from Go test functions and from each `main` separately. List candidate tests by name and location. Follow direct calls in the selected code. Keep the call chain from the entry point even when the recorded route starts later, for example at `Here`. A test of an inner function alone cannot check a longer recorded route. Distinguish grow sites in different packages even when their route strings agree.
+- A route is **checked** when a test grew it and successfully asked for the whole route on that live leaf. **Ran** means a leaf grew without such a query. **Not run** means the source admits that route but no matching leaf was seen. Keep runtime routes even if the source analysis missed them. An exact query is evidence that a test asked for a route. The test author remains responsible for checking the answer, metadata and resulting state.
+- Report source locations, sites no test reaches, dynamic tags and paths that static analysis cannot enumerate, and any cutoff. An incomplete inventory cannot prove complete coverage. Preserve real names from `Branch`, `Here` and `Fork` in runtime evidence.
+- Test instrumentation is enabled only for the coverage run through the `destiny_routes` build tag. Never modify the target's files or require a special tree in its tests. Keep test diagnostics separate from the report. A failed test run cannot certify coverage.
+- Provide text and machine-readable JSON, a missing-only view that leaves totals unchanged, and `-check` to fail on gaps or an empty or incomplete inventory. Checking a route in this command complements the guide's test ledger and bot scenarios.
+
 ## Not included
 
 - No `error` interface, `Is`, `Unwrap`, `OriginalErr` or message on a leaf. A leaf is a tag and metadata.
