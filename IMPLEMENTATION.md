@@ -14,3 +14,9 @@ The contract is in [SPEC.md](SPEC.md#event-route-coverage). Work in this module.
 5. Report indirect and interface boundaries reachable from main even when no direct path reaches a Grow call. Report ambiguous same-line Grow sites. Verify with a fixture that calls an interface whose receiver holds a tree and contains two same-line events. Run the existing route fixtures and all contributor checks.
 
 6. Summarize large sets of unresolved main calls by entry point and exclude builtins, conversions and directly invoked function literals from indirect-call warnings.
+
+## Main evidence and finite tag domains (v0.8.0)
+
+7. Eliminate unrelated main roots using their actual dependency closure. Narrow indirect boundaries to calls which can carry the tree or match known event-producing callables. Attribute returned callbacks to possible indirect invocation sites and leave unknown dispatch visible.
+8. Add repeatable `-main-evidence DIR`. Compare exact grow sites and whole paths from an actual tagged program run against fresh test evidence. Keep static possibilities, flag stale/missing evidence and reject evidence from test binaries as main evidence.
+9. Recognize package-private read-only arrays of fixed string tags and finite return functions. Show each enumerated value and its independent live route evidence. Preserve a diagnostic where caller-to-tag correlations are unresolved. Test mutation, missing values, complete and incomplete main evidence.

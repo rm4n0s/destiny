@@ -20,10 +20,11 @@ const (
 // their entry chain, even when Here or NewTree shortens the recorded path.
 type Route struct {
 	location
-	Origin string `json:"origin"`
-	Entry  string `json:"entry,omitempty"`
-	Route  string `json:"route"`
-	Status string `json:"status"`
+	Origin       string `json:"origin"`
+	Entry        string `json:"entry,omitempty"`
+	Route        string `json:"route"`
+	Status       string `json:"status"`
+	ObservedMain bool   `json:"observed_main,omitempty"`
 }
 
 type Gap struct {
@@ -37,11 +38,19 @@ type Counts struct {
 	NotRun  int `json:"not_run"`
 }
 
+// TagDomain lists every statically determined tag and which tags were
+// checked at the grow site. It does not claim that every caller path was run.
+type TagDomain struct {
+	location
+	Tags    []string `json:"tags"`
+	Checked []string `json:"checked"`
+}
 type Report struct {
-	Routes []Route `json:"routes"`
-	Gaps   []Gap   `json:"gaps"`
-	Tests  Counts  `json:"tests"`
-	Main   Counts  `json:"main"`
+	Routes     []Route     `json:"routes"`
+	Gaps       []Gap       `json:"gaps"`
+	TagDomains []TagDomain `json:"tag_domains,omitempty"`
+	Tests      Counts      `json:"tests"`
+	Main       Counts      `json:"main"`
 }
 
 func (r Report) Complete() bool {
@@ -53,14 +62,44 @@ type outcome struct {
 	route string
 }
 
+// Observed main leaves use the same site and whole path as test evidence.
+// Keep static rows, even if a particular recorded main run did not reach them.
+func (in *inventory) addMainEvidence(dir string, events []evidence.Event) {
+	known := map[outcome]bool{}
+	in.mainObserved = map[outcome]bool{}
+	for row := range in.rows {
+		if row.Origin == "main" {
+			known[outcome{row.location, row.Route}] = true
+		}
+	}
+	for _, event := range events {
+		if event.Checked {
+			continue
+		}
+		site := relative(dir, event.File, event.Line)
+		key := outcome{site, event.Route}
+		in.mainObserved[key] = true
+		if !known[key] {
+			in.rows[Route{location: site, Origin: "main", Entry: "observed main", Route: event.Route}] = true
+			known[key] = true
+		}
+	}
+}
+
 func (in *inventory) compare(dir string, events []evidence.Event) Report {
 	status := map[outcome]string{}
 	observed := map[location]bool{}
+	checkedTags := map[location]map[string]bool{}
 	for _, event := range events {
 		site := relative(dir, event.File, event.Line)
 		key := outcome{site, event.Route}
 		if event.Checked {
 			status[key] = checked
+			if checkedTags[site] == nil {
+				checkedTags[site] = map[string]bool{}
+			}
+			tag := event.Route[strings.LastIndex(event.Route, ".")+1:]
+			checkedTags[site][tag] = true
 		} else if status[key] == "" {
 			status[key] = ran
 		}
@@ -76,6 +115,7 @@ func (in *inventory) compare(dir string, events []evidence.Event) Report {
 		}
 		counts := &r.Tests
 		if row.Origin == "main" {
+			row.ObservedMain = in.mainObserved[key]
 			counts = &r.Main
 		}
 		switch row.Status {
@@ -95,6 +135,20 @@ func (in *inventory) compare(dir string, events []evidence.Event) Report {
 		}
 		r.Gaps = append(r.Gaps, gap)
 	}
+	for site, tags := range in.domains {
+		domain := TagDomain{location: site, Tags: tags, Checked: []string{}}
+		for _, tag := range tags {
+			if checkedTags[site][tag] {
+				domain.Checked = append(domain.Checked, tag)
+			} else {
+				r.Gaps = append(r.Gaps, Gap{site, "finite event tag has no checked route: " + tag})
+			}
+		}
+		r.TagDomains = append(r.TagDomains, domain)
+		r.Gaps = append(r.Gaps, Gap{site, "finite event tags known; caller-to-tag paths require runtime evidence"})
+	}
+	slices.SortFunc(r.TagDomains, func(a, b TagDomain) int { return compareSite(a.location, b.location) })
+
 	slices.SortFunc(r.Routes, func(a, b Route) int {
 		return cmp.Or(cmp.Compare(b.Origin, a.Origin), cmp.Compare(a.Entry, b.Entry), cmp.Compare(a.Route, b.Route), compareSite(a.location, b.location))
 	})
@@ -124,7 +178,13 @@ func (r Report) text() string {
 				fmt.Fprintf(&b, "  possible in %s", row.Entry)
 			}
 		}
+		if row.ObservedMain {
+			fmt.Fprint(&b, " (observed)")
+		}
 		b.WriteByte('\n')
+	}
+	for _, domain := range r.TagDomains {
+		fmt.Fprintf(&b, "tags  %s:%d  %d/%d checked\n", domain.File, domain.Line, len(domain.Checked), len(domain.Tags))
 	}
 	for _, gap := range r.Gaps {
 		fmt.Fprintf(&b, "gap  %s:%d  %s\n", gap.File, gap.Line, gap.Reason)

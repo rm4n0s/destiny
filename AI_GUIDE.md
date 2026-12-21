@@ -778,6 +778,16 @@ lists candidate tests from the source graph. The route status combines evidence 
   and callbacks, use the ledger and bot runs to check the actual routes. Increase `-limit` if a search was
   cut short. Report any remaining gaps explicitly. Do not remove a branch or weaken a check to silence them.
 
+To measure the actual main paths when an external engine calls into the game, create a fresh evidence directory and run a scripted or manually played session with recording enabled:
+
+```sh
+mkdir evidence-main
+DESTINY_ROUTES_DIR="$PWD/evidence-main" go run -tags=destiny_routes ./cmd/game
+destiny routes -main-evidence evidence-main -missing ./...
+```
+
+Use the application's own flags to enable its tree. Test evidence is collected afresh by the command. Main rows marked observed have an actual grow site and exact route from that execution. Check any missing main route through the corresponding entry point in a test. Keep the evidence directory local. A recorded session does not enumerate every possible execution.
+
 The inventory approximates Go control flow. A gap at an indirect or interface call from main means the same tree may travel through a receiver or closure. Split multiple Grow calls onto separate lines so the report can distinguish their evidence. It can include infeasible paths and miss callbacks through interfaces,
 reflection, stored functions or an external engine. Handles passed through fields or a delayed `Fork` can produce
 a different prefix at runtime. Review both the predicted path and the observed leaves. A clean report covers the

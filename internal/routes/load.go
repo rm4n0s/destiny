@@ -26,6 +26,7 @@ const buildTag = "-tags=destiny_routes"
 type goPackage struct {
 	Dir, ImportPath, Name, Export, ForTest       string
 	GoFiles, CgoFiles, TestGoFiles, XTestGoFiles []string
+	Deps                                         []string
 	DepOnly                                      bool
 	Module                                       *struct{ Main bool }
 }
@@ -33,7 +34,7 @@ type goPackage struct {
 // Use go list for build constraints, module replacements and the same export
 // data that the tests will see. Never try to infer types from import spellings.
 func load(ctx context.Context, dir string, patterns []string, stderr io.Writer) (*graph, error) {
-	const fields = "-json=Dir,ImportPath,Name,Export,ForTest,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,DepOnly,Module"
+	const fields = "-json=Dir,ImportPath,Name,Export,ForTest,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles,DepOnly,Module,Deps"
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list", buildTag, "-deps", "-test", "-export", fields, "--"}, patterns...)...)
 	cmd.Dir, cmd.Stderr = dir, stderr
 	b, err := cmd.Output()
@@ -75,7 +76,7 @@ func load(ctx context.Context, dir string, patterns []string, stderr io.Writer) 
 		if !p.DepOnly {
 			files = append(files, p.TestGoFiles...)
 		}
-		if err := g.parse(imp, p.Dir, p.ImportPath, files, !p.DepOnly && p.Name == "main"); err != nil {
+		if err := g.parse(imp, p.Dir, p.ImportPath, files, !p.DepOnly && p.Name == "main" && (p.ImportPath == library || slices.Contains(p.Deps, library))); err != nil {
 			return nil, err
 		}
 		if !p.DepOnly {
@@ -104,6 +105,7 @@ func (g *graph) parse(imp types.Importer, dir, path string, names []string, main
 	if _, err := cfg.Check(path, g.files, files, info); err != nil {
 		return errors.NewErr("RoutesTypesFailed", err)
 	}
+	domains := findTagDomains(info, files)
 	for i, f := range files {
 		test := strings.HasSuffix(names[i], "_test.go")
 		for _, decl := range f.Decls {
@@ -117,9 +119,12 @@ func (g *graph) parse(imp types.Importer, dir, path string, names []string, main
 			}
 			id, name := identity(obj)
 			root := fn.Recv == nil && (main && name == "main" || test && isTest(obj))
-			node := &function{name: name, test: test, site: g.site(fn.Pos()), root: root}
+			node := &function{name: name, test: test, site: g.site(fn.Pos()), root: root, signature: canonicalSignature(obj.Signature())}
+			if fn.Recv != nil {
+				node.method = fn.Name.Name
+			}
 			g.funcs[id] = node
-			g.scan(info, node, fn.Body)
+			g.scan(info, domains, node, fn.Body)
 		}
 	}
 	return nil

@@ -9,4 +9,5 @@ type Event struct {
 	Line    int
 	Route   string
 	Checked bool
+	Test    bool
 }

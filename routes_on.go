@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/rm4n0s/destiny/internal/evidence"
 )
@@ -87,7 +88,7 @@ func observe(l *Leaf, checked bool) {
 		proof.out = json.NewEncoder(file)
 	}
 	frame, _ := runtime.CallersFrames(p.pcs).Next()
-	if err := proof.out.Encode(evidence.Event{File: frame.File, Line: frame.Line, Route: l.Route(), Checked: checked}); err != nil {
+	if err := proof.out.Encode(evidence.Event{File: frame.File, Line: frame.Line, Route: l.Route(), Checked: checked, Test: testing.Testing()}); err != nil {
 		panic(err)
 	}
 }

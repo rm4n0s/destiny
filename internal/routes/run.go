@@ -24,6 +24,7 @@ Inventory event paths from tests and main, then run Go tests with Destiny eviden
   -check      require checked routes, no unchecked routes and no gaps
   -json       write JSON to stdout instead of text
   -limit N    maximum function visits per entry point (default 10000)
+  -main-evidence DIR  compare actual main outcomes captured by a tagged run (repeatable)
 `
 
 // Run executes the routes subcommand from dir. Test output goes to stderr.
@@ -36,6 +37,8 @@ func Run(ctx context.Context, dir string, args []string, stdout, stderr io.Write
 	check := fs.Bool("check", false, "")
 	asJSON := fs.Bool("json", false, "")
 	limit := fs.Int("limit", 10000, "")
+	var mainDirs []string
+	fs.Func("main-evidence", "", func(dir string) error { mainDirs = append(mainDirs, dir); return nil })
 	if err := fs.Parse(args); err != nil {
 		if usageErr != nil {
 			return errors.NewErr("RoutesHelpFailed", usageErr)
@@ -66,6 +69,26 @@ func Run(ctx context.Context, dir string, args []string, stdout, stderr io.Write
 	if err != nil {
 		return err
 	}
+	var mainEvents []evidence.Event
+	for _, path := range mainDirs {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		found, err := readEvents(path)
+		if err != nil {
+			return err
+		}
+		for _, event := range found {
+			if event.Test {
+				return errors.New("RoutesMainEvidenceTest", "main evidence must come from the program, not a test binary", "path", path)
+			}
+		}
+		if len(found) == 0 {
+			return errors.New("RoutesMainEvidenceEmpty", "no live outcomes in supplied main evidence", "path", path)
+		}
+		mainEvents = append(mainEvents, found...)
+	}
+	in.addMainEvidence(dir, mainEvents)
 	r := in.compare(dir, events)
 	if *missingOnly {
 		r.Routes = slices.DeleteFunc(r.Routes, func(row Route) bool { return row.Status == checked })
@@ -102,11 +125,18 @@ func runTests(ctx context.Context, dir string, patterns []string, stderr io.Writ
 	if err := cmd.Run(); err != nil {
 		return nil, errors.NewErr("RoutesTestsFailed", err)
 	}
+	return readEvents(tmp)
+}
+
+func readEvents(tmp string) (events []evidence.Event, err error) {
 	entries, err := os.ReadDir(tmp)
 	if err != nil {
 		return nil, errors.NewErr("RoutesReadFailed", err)
 	}
 	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "events-") {
+			continue
+		}
 		b, err := os.ReadFile(filepath.Join(tmp, entry.Name()))
 		if err != nil {
 			return nil, errors.NewErr("RoutesEvidenceFailed", err)

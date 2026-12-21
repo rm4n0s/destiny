@@ -20,16 +20,20 @@ type graph struct {
 
 type function struct {
 	name                 string
+	signature, method    string
 	test, root, scaffold bool
 	site                 location
 	calls                []call
 }
 
 type call struct {
-	to, tag, problem string
-	open             string
-	deferredCall     bool
-	site             location
+	to, tag, problem  string
+	tags              []string
+	open              string
+	signature, method string
+	treeCarrier       bool
+	deferredCall      bool
+	site              location
 	// A handle made before this call changes the path of its leaves.
 	handle
 }
@@ -159,7 +163,7 @@ func (h handles) assign(info *types.Info, lhs ast.Expr, rhs ast.Expr) {
 
 // A call graph gives possible calls, including both arms of a conditional.
 // Closures are separate steps. Test helpers and subtests are entry scaffolding.
-func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
+func (g *graph) scan(info *types.Info, domains tagDomains, fn *function, body *ast.BlockStmt) {
 	local := handles{}
 	returned := map[*ast.FuncLit]bool{}
 	closures := 0
@@ -189,22 +193,27 @@ func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
 			name := fn.name + ".func" + strconv.Itoa(closures)
 			key := "closure:" + strconv.Itoa(int(x.Pos()))
 			child := &function{name: name, test: fn.test, site: g.site(x.Pos())}
+			if sig, ok := info.TypeOf(x).(*types.Signature); ok {
+				child.signature = canonicalSignature(sig)
+			}
 			// A subtest starts a new testing goroutine.
 			if sig, ok := info.TypeOf(x).(*types.Signature); ok && fn.test && sig.Params().Len() == 1 {
 				child.scaffold = sig.Params().At(0).Type().String() == "*testing.T"
 			}
 			g.funcs[key] = child
-			g.scan(info, child, x.Body)
+			g.scan(info, domains, child, x.Body)
 			fn.calls = append(fn.calls, call{to: key, site: child.site, deferredCall: returned[x]})
 			return false
 		case *ast.CallExpr:
 			c := call{site: g.site(x.Pos())}
 			treeArg := false
 			for _, arg := range x.Args {
+				if carriesTree(info.TypeOf(arg), map[types.Type]bool{}) {
+					c.treeCarrier = true
+				}
 				if isTree(info.TypeOf(arg)) {
 					treeArg = true
 					c.handle = local.lookup(info, arg)
-					break
 				}
 			}
 			target := callee(info, x.Fun)
@@ -213,6 +222,7 @@ func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
 				_, literalFunction := ast.Unparen(x.Fun).(*ast.FuncLit)
 				if _, ok := tv.Type.(*types.Signature); ok && tv.IsValue() && !tv.IsBuiltin() && !literalFunction {
 					c.open = "indirect call can hide event paths from main"
+					c.signature = canonicalSignature(tv.Type.(*types.Signature))
 					if treeArg {
 						c.problem = "indirect call with a tree"
 					}
@@ -227,12 +237,19 @@ func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
 				}
 				c.tag = literal(info, x)
 				if c.tag == "" {
-					c.problem = "dynamic Grow tag"
+					if len(x.Args) > 0 {
+						c.tags = domains.values(x.Args[0])
+					}
+					if len(c.tags) == 0 {
+						c.problem = "dynamic Grow tag"
+					}
 				}
 			} else {
 				c.to = id
 				if r := target.Signature().Recv(); r != nil && types.IsInterface(r.Type()) {
 					c.open = "interface call can hide event paths from main"
+					c.signature = canonicalSignature(target.Signature())
+					c.method = target.Name()
 					if treeArg {
 						c.problem = "interface call with a tree"
 					}

@@ -6,10 +6,12 @@ import (
 )
 
 type inventory struct {
-	rows     map[Route]bool
-	possible map[outcome]map[string]bool
-	gaps     map[Gap]bool
-	reached  map[location]bool
+	rows         map[Route]bool
+	possible     map[outcome]map[string]bool
+	gaps         map[Gap]bool
+	reached      map[location]bool
+	mainObserved map[outcome]bool
+	domains      map[location][]string
 }
 
 func (g *graph) inventory(limit int) *inventory {
@@ -18,6 +20,7 @@ func (g *graph) inventory(limit int) *inventory {
 		possible: map[outcome]map[string]bool{},
 		gaps:     map[Gap]bool{},
 		reached:  map[location]bool{},
+		domains:  map[location][]string{},
 	}
 	// Mark backwards from Grow before walking forwards. This keeps unrelated
 	// work (rendering, assertion helpers, etc.) out of the route search.
@@ -25,10 +28,13 @@ func (g *graph) inventory(limit int) *inventory {
 	var live []*function
 	for _, f := range g.funcs {
 		for _, c := range f.calls {
-			if c.tag != "" || c.problem != "" {
+			if len(c.tags) > 0 {
+				in.domains[c.site] = c.tags
+			}
+			if c.tag != "" || c.problem != "" || len(c.tags) > 0 {
 				live = append(live, f)
 			}
-			if callee := g.funcs[c.to]; callee != nil {
+			if callee := g.funcs[c.to]; callee != nil && !c.deferredCall {
 				parents[callee] = append(parents[callee], f)
 			}
 		}
@@ -42,6 +48,7 @@ func (g *graph) inventory(limit int) *inventory {
 			live = append(live, parents[f]...)
 		}
 	}
+	g.relevantBoundaries(canGrow)
 	for f := range canGrow {
 		if f.root {
 			w := walk{g: g, in: in, root: f, live: canGrow, active: map[*function]bool{}, remaining: limit}
@@ -49,9 +56,18 @@ func (g *graph) inventory(limit int) *inventory {
 		}
 	}
 	// Inspect open calls from main even when no direct path reaches Grow.
+	openSignatures := map[string]bool{}
 	for _, fn := range g.funcs {
 		if fn.root && !fn.test {
-			g.mainBoundaries(in, fn, limit)
+			g.mainBoundaries(in, fn, limit, openSignatures)
+		}
+	}
+	for _, fn := range g.funcs {
+		for _, c := range fn.calls {
+			target := g.funcs[c.to]
+			if c.deferredCall && canGrow[target] && !openSignatures[target.signature] {
+				in.gaps[Gap{c.site, "returned callback with event paths has no resolved invocation"}] = true
+			}
 		}
 	}
 	// Runtime stack positions identify a source line, so two Grow calls on
@@ -59,7 +75,7 @@ func (g *graph) inventory(limit int) *inventory {
 	sites := map[location]int{}
 	for _, fn := range g.funcs {
 		for _, c := range fn.calls {
-			if c.tag != "" || c.problem == "dynamic Grow tag" {
+			if c.tag != "" || c.problem == "dynamic Grow tag" || len(c.tags) > 0 {
 				sites[c.site]++
 			}
 		}
@@ -87,7 +103,7 @@ func (g *graph) inventory(limit int) *inventory {
 
 // mainBoundaries follows direct calls even if none reaches a known event.
 // An interface or function value can carry a tree in a receiver or closure.
-func (g *graph) mainBoundaries(in *inventory, root *function, limit int) {
+func (g *graph) mainBoundaries(in *inventory, root *function, limit int, openSignatures map[string]bool) {
 	const examples = 8
 	seen := map[*function]bool{}
 	boundaries := map[Gap]bool{}
@@ -105,13 +121,14 @@ func (g *graph) mainBoundaries(in *inventory, root *function, limit int) {
 		seen[f] = true
 		for _, c := range f.calls {
 			if c.open != "" {
+				openSignatures[c.signature] = true
 				gap := Gap{c.site, c.open}
 				if !boundaries[gap] && len(boundaries) < examples {
 					in.gaps[gap] = true
 				}
 				boundaries[gap] = true
 			}
-			if next := g.funcs[c.to]; next != nil {
+			if next := g.funcs[c.to]; next != nil && !c.deferredCall {
 				queue = append(queue, next)
 			}
 		}
@@ -151,11 +168,13 @@ func (w *walk) visit(fn *function, chain, path string) {
 	chain = step(chain, fn.name)
 	for _, c := range fn.calls {
 		next := w.g.funcs[c.to]
+		if len(c.tags) > 0 {
+			continue
+		} // finite domains are checked separately at the source site
 		if c.tag == "" && c.problem == "" && !w.live[next] {
 			continue
 		}
 		if c.deferredCall {
-			w.in.gaps[Gap{c.site, "returned callback with event paths"}] = true
 			continue
 		}
 		if c.problem != "" {

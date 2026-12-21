@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -44,6 +45,9 @@ func TestRun(t *testing.T) {
 			"checked  Visit.Arrived", "checked  Work->Work.func1.Finished",
 		}, nil},
 		{"open main", "-check ./testdata/openmain", "RoutesIncomplete", []string{"interface call can hide event paths from main", "multiple Grow sites on one line", "checked  component.action.Painted"}, nil},
+		{"finite", "-check ./testdata/finite", "RoutesIncomplete", []string{"2/3 checked", "finite event tag has no checked route: Closed", "dynamic Grow tag"}, nil},
+		{"unrelated main", "-check ./testdata/covered ./testdata/nodestiny", "", []string{"main: 2 checked", "0 inventory gaps"}, []string{"nodestiny"}},
+		{"returned", "-check ./testdata/returned", "RoutesIncomplete", []string{"possible returned callbacks: factory.func1", "checked  factory.func1.Completed"}, []string{"returned callback with event paths has no resolved invocation"}},
 		{"bounded", "-limit 1 -check ./testdata/covered", "RoutesIncomplete", []string{"search limit reached"}, nil},
 		{"failed tests", "./testdata/broken", "RoutesTestsFailed", nil, []string{"checked", "Example"}},
 		{"bad limit", "-limit 0", "RoutesLimit", nil, nil},
@@ -88,4 +92,35 @@ func TestRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMainEvidence(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidenceDir := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), "go", "run", buildTag, "./testdata/openmain")
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "DESTINY_ROUTES_DIR="+evidenceDir)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	var out, diagnostics bytes.Buffer
+	if err := Run(t.Context(), dir, []string{"-json", "-main-evidence", evidenceDir, "./testdata/openmain"}, &out, &diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	var report Report
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Main.NotRun != 1 {
+		t.Fatalf("main evidence missing: %s", out.String())
+	}
+	for _, row := range report.Routes {
+		if row.Origin == "main" && row.Route == "dispatch->component.action.Painted" && row.ObservedMain && row.Status == missing {
+			return
+		}
+	}
+	t.Fatalf("no observed main route: %s", out.String())
 }
