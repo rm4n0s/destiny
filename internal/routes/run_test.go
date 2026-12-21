@@ -43,6 +43,7 @@ func TestRun(t *testing.T) {
 			"dynamic Grow tag", "dynamic Branch name", "recursive path through Visit", "checked  Gate.Stopped",
 			"checked  Visit.Arrived", "checked  Work->Work.func1.Finished",
 		}, nil},
+		{"open main", "-check ./testdata/openmain", "RoutesIncomplete", []string{"interface call can hide event paths from main", "multiple Grow sites on one line", "checked  component.action.Painted"}, nil},
 		{"bounded", "-limit 1 -check ./testdata/covered", "RoutesIncomplete", []string{"search limit reached"}, nil},
 		{"failed tests", "./testdata/broken", "RoutesTestsFailed", nil, []string{"checked", "Example"}},
 		{"bad limit", "-limit 0", "RoutesLimit", nil, nil},

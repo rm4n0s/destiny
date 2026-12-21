@@ -8,3 +8,7 @@ The contract is in [SPEC.md](SPEC.md#event-route-coverage). Work in this module.
 2. **Collect evidence.** Run the selected Go tests once without the result cache. Observe real leaves and successful whole-route queries on those leaves in the instrumented build. Verify that shorter queries, unrelated trees, loaded recordings and production queries cannot confer coverage. Keep the uninstrumented library's allocation and concurrency guarantees.
 3. **Compare and report.** Join by grow site and exact route. Show checked, ran and not run, plus unresolved sites. Provide human and JSON output, a missing-only view, and a check for automation. Exercise a passing suite with gaps, a repaired suite and a failing suite. Keep the existing recording command working.
 4. **Teach the workflow.** Add a runnable example, update README and the AI guide, and put contributor instructions in AGENTS.md. Run formatting, vet, race tests, a CGO-disabled build and the command against the example and a real consumer. Record limitations alongside the command.
+
+## Follow-up verification (v0.7.1)
+
+5. Report indirect and interface boundaries reachable from main even when no direct path reaches a Grow call. Report ambiguous same-line Grow sites. Verify with a fixture that calls an interface whose receiver holds a tree and contains two same-line events. Run the existing route fixtures and all contributor checks.

@@ -778,7 +778,7 @@ lists candidate tests from the source graph. The route status combines evidence 
   and callbacks, use the ledger and bot runs to check the actual routes. Increase `-limit` if a search was
   cut short. Report any remaining gaps explicitly. Do not remove a branch or weaken a check to silence them.
 
-The inventory approximates Go control flow. It can include infeasible paths and miss callbacks through interfaces,
+The inventory approximates Go control flow. A gap at an indirect or interface call from main means the same tree may travel through a receiver or closure. Split multiple Grow calls onto separate lines so the report can distinguish their evidence. It can include infeasible paths and miss callbacks through interfaces,
 reflection, stored functions or an external engine. Handles passed through fields or a delayed `Fork` can produce
 a different prefix at runtime. Review both the predicted path and the observed leaves. A clean report covers the
 routes the tool found. Keep the ledger, state assertions, bot tests and checks for missing rules.

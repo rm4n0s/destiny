@@ -27,6 +27,7 @@ type function struct {
 
 type call struct {
 	to, tag, problem string
+	open             string
 	deferredCall     bool
 	site             location
 	// A handle made before this call changes the path of its leaves.
@@ -208,8 +209,11 @@ func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
 			}
 			target := callee(info, x.Fun)
 			if target == nil || target.Pkg() == nil {
-				if _, ok := info.TypeOf(x.Fun).(*types.Signature); treeArg && ok {
-					c.problem = "indirect call with a tree"
+				if _, ok := info.TypeOf(x.Fun).(*types.Signature); ok {
+					c.open = "indirect call can hide event paths from main"
+					if treeArg {
+						c.problem = "indirect call with a tree"
+					}
 					fn.calls = append(fn.calls, c)
 				}
 				return true
@@ -225,8 +229,11 @@ func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
 				}
 			} else {
 				c.to = id
-				if r := target.Signature().Recv(); treeArg && r != nil && types.IsInterface(r.Type()) {
-					c.problem = "interface call with a tree"
+				if r := target.Signature().Recv(); r != nil && types.IsInterface(r.Type()) {
+					c.open = "interface call can hide event paths from main"
+					if treeArg {
+						c.problem = "interface call with a tree"
+					}
 				}
 			}
 			fn.calls = append(fn.calls, c)

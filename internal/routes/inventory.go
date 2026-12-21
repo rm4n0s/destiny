@@ -48,6 +48,27 @@ func (g *graph) inventory(limit int) *inventory {
 			w.visit(f, "", "")
 		}
 	}
+	// Inspect open calls from main even when no direct path reaches Grow.
+	for _, fn := range g.funcs {
+		if fn.root && !fn.test {
+			g.mainBoundaries(in, fn, limit)
+		}
+	}
+	// Runtime stack positions identify a source line, so two Grow calls on
+	// one line cannot be attributed independently by the evidence protocol.
+	sites := map[location]int{}
+	for _, fn := range g.funcs {
+		for _, c := range fn.calls {
+			if c.tag != "" || c.problem == "dynamic Grow tag" {
+				sites[c.site]++
+			}
+		}
+	}
+	for site, n := range sites {
+		if n > 1 {
+			in.gaps[Gap{site, "multiple Grow sites on one line; evidence cannot distinguish them"}] = true
+		}
+	}
 	for _, fn := range g.funcs {
 		if fn.test {
 			continue
@@ -62,6 +83,33 @@ func (g *graph) inventory(limit int) *inventory {
 		}
 	}
 	return in
+}
+
+// mainBoundaries follows direct calls even if none reaches a known event.
+// An interface or function value can carry a tree in a receiver or closure.
+func (g *graph) mainBoundaries(in *inventory, root *function, limit int) {
+	seen := map[*function]bool{}
+	queue := []*function{root}
+	for len(queue) > 0 {
+		f := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		if seen[f] {
+			continue
+		}
+		if len(seen) >= limit {
+			in.gaps[Gap{root.site, "main boundary search limit reached"}] = true
+			return
+		}
+		seen[f] = true
+		for _, c := range f.calls {
+			if c.open != "" {
+				in.gaps[Gap{c.site, c.open}] = true
+			}
+			if next := g.funcs[c.to]; next != nil {
+				queue = append(queue, next)
+			}
+		}
+	}
 }
 
 func step(path, name string) string {
