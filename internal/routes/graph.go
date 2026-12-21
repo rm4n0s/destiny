@@ -209,7 +209,9 @@ func (g *graph) scan(info *types.Info, fn *function, body *ast.BlockStmt) {
 			}
 			target := callee(info, x.Fun)
 			if target == nil || target.Pkg() == nil {
-				if _, ok := info.TypeOf(x.Fun).(*types.Signature); ok {
+				tv := info.Types[x.Fun]
+				_, literalFunction := ast.Unparen(x.Fun).(*ast.FuncLit)
+				if _, ok := tv.Type.(*types.Signature); ok && tv.IsValue() && !tv.IsBuiltin() && !literalFunction {
 					c.open = "indirect call can hide event paths from main"
 					if treeArg {
 						c.problem = "indirect call with a tree"

@@ -12,3 +12,5 @@ The contract is in [SPEC.md](SPEC.md#event-route-coverage). Work in this module.
 ## Follow-up verification (v0.7.1)
 
 5. Report indirect and interface boundaries reachable from main even when no direct path reaches a Grow call. Report ambiguous same-line Grow sites. Verify with a fixture that calls an interface whose receiver holds a tree and contains two same-line events. Run the existing route fixtures and all contributor checks.
+
+6. Summarize large sets of unresolved main calls by entry point and exclude builtins, conversions and directly invoked function literals from indirect-call warnings.

@@ -88,27 +88,36 @@ func (g *graph) inventory(limit int) *inventory {
 // mainBoundaries follows direct calls even if none reaches a known event.
 // An interface or function value can carry a tree in a receiver or closure.
 func (g *graph) mainBoundaries(in *inventory, root *function, limit int) {
+	const examples = 8
 	seen := map[*function]bool{}
+	boundaries := map[Gap]bool{}
 	queue := []*function{root}
 	for len(queue) > 0 {
-		f := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
+		f := queue[0]
+		queue = queue[1:]
 		if seen[f] {
 			continue
 		}
 		if len(seen) >= limit {
 			in.gaps[Gap{root.site, "main boundary search limit reached"}] = true
-			return
+			break
 		}
 		seen[f] = true
 		for _, c := range f.calls {
 			if c.open != "" {
-				in.gaps[Gap{c.site, c.open}] = true
+				gap := Gap{c.site, c.open}
+				if !boundaries[gap] && len(boundaries) < examples {
+					in.gaps[gap] = true
+				}
+				boundaries[gap] = true
 			}
 			if next := g.funcs[c.to]; next != nil {
 				queue = append(queue, next)
 			}
 		}
+	}
+	if len(boundaries) > examples {
+		in.gaps[Gap{root.site, fmt.Sprintf("main has %d unresolved indirect or interface calls (%d nearest examples shown)", len(boundaries), examples)}] = true
 	}
 }
 
