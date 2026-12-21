@@ -5,9 +5,11 @@ const Directory = "DESTINY_ROUTES_DIR"
 
 // Event identifies a live outcome. Only the source and route leave the test process.
 type Event struct {
-	File    string
-	Line    int
-	Route   string
-	Checked bool
-	Test    bool
+	File       string
+	Line       int
+	Route      string
+	Checked    bool
+	Test       bool
+	CallerFile string
+	CallerLine int
 }

@@ -23,9 +23,9 @@ var proof = struct {
 }{dir: os.Getenv(evidence.Directory), seen: make(map[observation]bool)}
 
 type observation struct {
-	pc        uintptr
-	path, tag string
-	checked   bool
+	pc, callerPC uintptr
+	path, tag    string
+	checked      bool
 }
 
 func routeGrew(l *Leaf) {
@@ -73,7 +73,13 @@ func routeAsked(l *Leaf, query string) {
 func observe(l *Leaf, checked bool) {
 	p := l.path
 	p.resolve()
-	key := observation{p.pcs[0], p.route, l.Tag, checked}
+	frames := runtime.CallersFrames(p.pcs)
+	frame, more := frames.Next()
+	var caller runtime.Frame
+	if more {
+		caller, _ = frames.Next()
+	}
+	key := observation{p.pcs[0], caller.PC, p.route, l.Tag, checked}
 	proof.Lock()
 	defer proof.Unlock()
 	if proof.seen[key] {
@@ -87,8 +93,7 @@ func observe(l *Leaf, checked bool) {
 		}
 		proof.out = json.NewEncoder(file)
 	}
-	frame, _ := runtime.CallersFrames(p.pcs).Next()
-	if err := proof.out.Encode(evidence.Event{File: frame.File, Line: frame.Line, Route: l.Route(), Checked: checked, Test: testing.Testing()}); err != nil {
+	if err := proof.out.Encode(evidence.Event{File: frame.File, Line: frame.Line, Route: l.Route(), Checked: checked, Test: testing.Testing(), CallerFile: caller.File, CallerLine: caller.Line}); err != nil {
 		panic(err)
 	}
 }

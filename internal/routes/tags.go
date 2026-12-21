@@ -3,6 +3,7 @@ package routes
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
 	"go/types"
 	"slices"
 )
@@ -11,13 +12,15 @@ import (
 // return only constants or entries from those arrays. Unfamiliar expressions
 // retain the dynamic-tag diagnostic.
 type tagDomains struct {
-	info    *types.Info
-	tables  map[types.Object][]string
-	returns map[string][]string
+	info      *types.Info
+	tables    map[types.Object][]string
+	returns   map[string][]string
+	indexed   map[types.Object]map[int64]string
+	selectors map[string]tagSelection
 }
 
 func findTagDomains(info *types.Info, files []*ast.File) tagDomains {
-	d := tagDomains{info: info, tables: map[types.Object][]string{}, returns: map[string][]string{}}
+	d := tagDomains{info: info, tables: map[types.Object][]string{}, returns: map[string][]string{}, indexed: map[types.Object]map[int64]string{}, selectors: map[string]tagSelection{}}
 	for _, f := range files {
 		for _, decl := range f.Decls {
 			gen, ok := decl.(*ast.GenDecl)
@@ -46,10 +49,18 @@ func findTagDomains(info *types.Info, files []*ast.File) tagDomains {
 						continue
 					}
 					var tags []string
+					indexed := map[int64]string{}
+					var next int64
 					for _, elt := range lit.Elts {
 						expr := elt
 						if kv, ok := elt.(*ast.KeyValueExpr); ok {
 							expr = kv.Value
+							index, ok := constant.Int64Val(info.Types[kv.Key].Value)
+							if !ok {
+								tags = nil
+								break
+							}
+							next = index
 						}
 						str := d.constant(expr)
 						if str == "" {
@@ -57,10 +68,13 @@ func findTagDomains(info *types.Info, files []*ast.File) tagDomains {
 							break
 						}
 						tags = append(tags, str)
+						indexed[next] = str
+						next++
 					}
 					if len(tags) > 0 {
 						slices.Sort(tags)
 						d.tables[obj] = slices.Compact(tags)
+						d.indexed[obj] = indexed
 					}
 				}
 			}
@@ -79,6 +93,7 @@ func findTagDomains(info *types.Info, files []*ast.File) tagDomains {
 				obj := info.Uses[id]
 				if _, ok := d.tables[obj]; ok && !readOnlyTableUse(stack, id) {
 					delete(d.tables, obj)
+					delete(d.indexed, obj)
 				}
 			}
 			stack = append(stack, n)
@@ -97,6 +112,9 @@ func findTagDomains(info *types.Info, files []*ast.File) tagDomains {
 			}
 			possible := true
 			var tags []string
+			var selection tagSelection
+			var fallback string
+			selectionOK := true
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
 				if _, ok := n.(*ast.FuncLit); ok {
 					return false
@@ -108,6 +126,19 @@ func findTagDomains(info *types.Info, files []*ast.File) tagDomains {
 				if len(r.Results) != 1 {
 					possible = false
 					return false
+				}
+				if idx, ok := r.Results[0].(*ast.IndexExpr); ok {
+					table, ok := idx.X.(*ast.Ident)
+					key, okKey := idx.Index.(*ast.Ident)
+					if ok && okKey && obj.Signature().Recv() != nil && info.ObjectOf(key) == obj.Signature().Recv() && d.indexed[info.ObjectOf(table)] != nil && selection.table == nil {
+						selection.table = d.indexed[info.ObjectOf(table)]
+					} else {
+						selectionOK = false
+					}
+				} else if tag := d.constant(r.Results[0]); tag != "" && fallback == "" {
+					fallback = tag
+				} else {
+					selectionOK = false
 				}
 				values := d.values(r.Results[0])
 				if len(values) == 0 {
@@ -121,6 +152,10 @@ func findTagDomains(info *types.Info, files []*ast.File) tagDomains {
 				id, _ := identity(obj)
 				slices.Sort(tags)
 				d.returns[id] = slices.Compact(tags)
+				if selectionOK && selection.table != nil && validIndexedMapper(info, fn, obj) {
+					selection.fallback = fallback
+					d.selectors[id] = selection
+				}
 			}
 		}
 	}
@@ -190,4 +225,120 @@ func (d tagDomains) values(expr ast.Expr) []string {
 		}
 	}
 	return nil
+}
+
+// tagSelection describes a finite lookup by a constant parameter or one of
+// its fields. A fallback is the mapper's explicit out-of-range tag.
+type tagSelection struct {
+	table     map[int64]string
+	fallback  string
+	parameter int
+	field     string
+}
+
+func (d tagDomains) selection(expr ast.Expr, params map[types.Object]int) (tagSelection, bool) {
+	var s tagSelection
+	var index ast.Expr
+	switch x := ast.Unparen(expr).(type) {
+	case *ast.IndexExpr:
+		if id, ok := x.X.(*ast.Ident); ok {
+			s.table = d.indexed[d.info.ObjectOf(id)]
+			index = x.Index
+		}
+	case *ast.CallExpr:
+		if f := callee(d.info, x.Fun); f != nil && f.Pkg() != nil {
+			id, _ := identity(f)
+			s = d.selectors[id]
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+				index = sel.X
+			}
+		}
+	}
+	if s.table == nil || index == nil {
+		return s, false
+	}
+	if field, ok := ast.Unparen(index).(*ast.SelectorExpr); ok {
+		s.field = field.Sel.Name
+		index = field.X
+	}
+	id, ok := ast.Unparen(index).(*ast.Ident)
+	if !ok {
+		return s, false
+	}
+	n, ok := params[d.info.ObjectOf(id)]
+	s.parameter = n
+	return s, ok
+}
+
+// Only correlate a mapper with a direct array lookup and the conventional
+// explicit bounds guard. A finite set of returns alone cannot establish
+// which particular input selects a tag.
+func validIndexedMapper(info *types.Info, decl *ast.FuncDecl, fn *types.Func) bool {
+	body := decl.Body.List
+	indexedReturn := func(stmt ast.Stmt) *ast.IndexExpr {
+		r, ok := stmt.(*ast.ReturnStmt)
+		if !ok || len(r.Results) != 1 {
+			return nil
+		}
+		idx, _ := ast.Unparen(r.Results[0]).(*ast.IndexExpr)
+		return idx
+	}
+	if len(body) == 1 {
+		return indexedReturn(body[0]) != nil
+	}
+	if len(body) != 2 {
+		return false
+	}
+	guard, ok := body[0].(*ast.IfStmt)
+	if !ok || guard.Init != nil || guard.Else != nil || len(guard.Body.List) != 1 {
+		return false
+	}
+	index := indexedReturn(guard.Body.List[0])
+	if index == nil {
+		return false
+	}
+	if _, ok := body[1].(*ast.ReturnStmt); !ok {
+		return false
+	}
+	cond, ok := ast.Unparen(guard.Cond).(*ast.BinaryExpr)
+	if !ok || cond.Op != token.LAND {
+		return false
+	}
+	lower, ok := ast.Unparen(cond.X).(*ast.BinaryExpr)
+	if !ok || lower.Op != token.GEQ {
+		return false
+	}
+	upper, ok := ast.Unparen(cond.Y).(*ast.BinaryExpr)
+	if !ok || upper.Op != token.LSS {
+		return false
+	}
+	receiver := fn.Signature().Recv()
+	isReceiver := func(expr ast.Expr) bool {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		return ok && info.ObjectOf(id) == receiver
+	}
+	zero := info.Types[lower.Y].Value
+	if !isReceiver(lower.X) || zero == nil || zero.Kind() != constant.Int || constant.Sign(zero) != 0 {
+		return false
+	}
+	upperIndex := ast.Unparen(upper.X)
+	if convert, ok := upperIndex.(*ast.CallExpr); ok && len(convert.Args) == 1 {
+		// In the active build the receiver has the same underlying int
+		// type; this conversion cannot change its value.
+		if info.TypeOf(convert).Underlying().String() != "int" || receiver.Type().Underlying().String() != "int" || !info.Types[convert.Fun].IsType() {
+			return false
+		}
+		upperIndex = convert.Args[0]
+	}
+	length, ok := ast.Unparen(upper.Y).(*ast.CallExpr)
+	if !ok || len(length.Args) != 1 || !isReceiver(upperIndex) {
+		return false
+	}
+	builtin, ok := length.Fun.(*ast.Ident)
+	if !ok || info.ObjectOf(builtin) != types.Universe.Lookup("len") {
+		return false
+	}
+	arr, ok := index.X.(*ast.Ident)
+	arg, okArg := length.Args[0].(*ast.Ident)
+	return ok && okArg && info.ObjectOf(arr) == info.ObjectOf(arg)
 }

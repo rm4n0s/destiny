@@ -24,11 +24,15 @@ type function struct {
 	test, root, scaffold bool
 	site                 location
 	calls                []call
+	params               map[types.Object]int
 }
 
 type call struct {
 	to, tag, problem  string
 	tags              []string
+	targets           []string
+	selection         *tagSelection
+	args              map[int]map[string]int64
 	open              string
 	signature, method string
 	treeCarrier       bool
@@ -163,7 +167,7 @@ func (h handles) assign(info *types.Info, lhs ast.Expr, rhs ast.Expr) {
 
 // A call graph gives possible calls, including both arms of a conditional.
 // Closures are separate steps. Test helpers and subtests are entry scaffolding.
-func (g *graph) scan(info *types.Info, domains tagDomains, fn *function, body *ast.BlockStmt) {
+func (g *graph) scan(info *types.Info, domains tagDomains, callables *callableValues, fn *function, body *ast.BlockStmt) {
 	local := handles{}
 	returned := map[*ast.FuncLit]bool{}
 	closures := 0
@@ -195,17 +199,18 @@ func (g *graph) scan(info *types.Info, domains tagDomains, fn *function, body *a
 			child := &function{name: name, test: fn.test, site: g.site(x.Pos())}
 			if sig, ok := info.TypeOf(x).(*types.Signature); ok {
 				child.signature = canonicalSignature(sig)
+				child.params = parameterIndex(sig)
 			}
 			// A subtest starts a new testing goroutine.
 			if sig, ok := info.TypeOf(x).(*types.Signature); ok && fn.test && sig.Params().Len() == 1 {
 				child.scaffold = sig.Params().At(0).Type().String() == "*testing.T"
 			}
 			g.funcs[key] = child
-			g.scan(info, domains, child, x.Body)
+			g.scan(info, domains, callables, child, x.Body)
 			fn.calls = append(fn.calls, call{to: key, site: child.site, deferredCall: returned[x]})
 			return false
 		case *ast.CallExpr:
-			c := call{site: g.site(x.Pos())}
+			c := call{site: g.site(x.Pos()), args: constantArguments(info, x.Args)}
 			treeArg := false
 			for _, arg := range x.Args {
 				if carriesTree(info.TypeOf(arg), map[types.Type]bool{}) {
@@ -220,9 +225,14 @@ func (g *graph) scan(info *types.Info, domains tagDomains, fn *function, body *a
 			if target == nil || target.Pkg() == nil {
 				tv := info.Types[x.Fun]
 				_, literalFunction := ast.Unparen(x.Fun).(*ast.FuncLit)
-				if _, ok := tv.Type.(*types.Signature); ok && tv.IsValue() && !tv.IsBuiltin() && !literalFunction {
+				if sig := callableSignature(tv.Type); sig != nil && tv.IsValue() && !tv.IsBuiltin() && !literalFunction {
+					if targets, ok := callables.targets(x.Fun); ok {
+						c.targets = targets
+						fn.calls = append(fn.calls, c)
+						return true
+					}
 					c.open = "indirect call can hide event paths from main"
-					c.signature = canonicalSignature(tv.Type.(*types.Signature))
+					c.signature = canonicalSignature(sig)
 					if treeArg {
 						c.problem = "indirect call with a tree"
 					}
@@ -239,6 +249,9 @@ func (g *graph) scan(info *types.Info, domains tagDomains, fn *function, body *a
 				if c.tag == "" {
 					if len(x.Args) > 0 {
 						c.tags = domains.values(x.Args[0])
+						if selection, ok := domains.selection(x.Args[0], fn.params); ok && stableTagParameter(info, body, fn.params, selection) {
+							c.selection = &selection
+						}
 					}
 					if len(c.tags) == 0 {
 						c.problem = "dynamic Grow tag"
@@ -264,4 +277,117 @@ func (g *graph) scan(info *types.Info, domains tagDomains, fn *function, body *a
 func isTree(t types.Type) bool {
 	n := named(t)
 	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == library && n.Obj().Name() == "Tree"
+}
+
+func parameterIndex(sig *types.Signature) map[types.Object]int {
+	out := map[types.Object]int{}
+	for i := 0; i < sig.Params().Len(); i++ {
+		out[sig.Params().At(i)] = i
+	}
+	return out
+}
+
+func constantArguments(info *types.Info, args []ast.Expr) map[int]map[string]int64 {
+	var out map[int]map[string]int64
+	for i, arg := range args {
+		fields := map[string]int64{}
+		if v := info.Types[arg].Value; v != nil && v.Kind() == constant.Int {
+			if n, ok := constant.Int64Val(v); ok {
+				fields[""] = n
+			}
+		}
+		if lit, ok := ast.Unparen(arg).(*ast.CompositeLit); ok {
+			for _, element := range lit.Elts {
+				kv, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				id, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				v := info.Types[kv.Value].Value
+				if v != nil && v.Kind() == constant.Int {
+					if n, ok := constant.Int64Val(v); ok {
+						fields[id.Name] = n
+					}
+				}
+			}
+		}
+		if len(fields) > 0 {
+			if out == nil {
+				out = map[int]map[string]int64{}
+			}
+			out[i] = fields
+		}
+	}
+	return out
+}
+
+func callableSignature(t types.Type) *types.Signature {
+	if t == nil {
+		return nil
+	}
+	sig, _ := t.Underlying().(*types.Signature)
+	return sig
+}
+
+// A caller constant can identify a tag only if the dispatcher retains the
+// parameter (or field) through its body. Reject address escapes and writes.
+func stableTagParameter(info *types.Info, body *ast.BlockStmt, params map[types.Object]int, s tagSelection) bool {
+	var param types.Object
+	for obj, i := range params {
+		if i == s.parameter {
+			param = obj
+			break
+		}
+	}
+	if param == nil {
+		return false
+	}
+	switch param.Type().Underlying().(type) {
+	case *types.Basic, *types.Struct:
+	default:
+		return false
+	}
+	isParam := func(expr ast.Expr) bool {
+		id, ok := ast.Unparen(expr).(*ast.Ident)
+		return ok && info.ObjectOf(id) == param
+	}
+	isIndex := func(expr ast.Expr) bool {
+		if isParam(expr) {
+			return true
+		}
+		sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+		return ok && sel.Sel.Name == s.field && isParam(sel.X)
+	}
+	stable := true
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				if isIndex(lhs) {
+					stable = false
+				}
+			}
+		case *ast.IncDecStmt:
+			if isIndex(x.X) {
+				stable = false
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND && isIndex(x.X) {
+				stable = false
+			}
+		case *ast.CallExpr:
+			if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && (isParam(sel.X) || isIndex(sel.X)) {
+				if f := callee(info, x.Fun); f != nil && f.Signature().Recv() != nil {
+					if _, ok := f.Signature().Recv().Type().(*types.Pointer); ok {
+						stable = false
+					}
+				}
+			}
+		}
+		return stable
+	})
+	return stable
 }

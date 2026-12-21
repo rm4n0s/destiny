@@ -752,7 +752,7 @@ With the command installed, use `destiny routes`. For one package use `destiny r
 the library and the result cache disabled. Use it only in a project whose tests you trust. Tests still have to
 create a tree and pass it into the rules. A failed suite produces diagnostics on stderr and no coverage verdict.
 
-Read the **test** and **main** sections separately. The command follows direct calls from test functions and
+Read the **test** and **main** sections separately. The command follows direct calls and finite function values from test functions and
 `main` in the active Go build. It never starts the game. A main row shows the entry chain after `via`. Its status
 describes the **recorded path** a test exercised. For example, when `main` creates the tree and calls `play`,
 the chain `main->play->release` can produce the route `play->release.Released`. On a test row, `possible in`
@@ -787,6 +787,8 @@ destiny routes -main-evidence evidence-main -missing ./...
 ```
 
 Use the application's own flags to enable its tree. Test evidence is collected afresh by the command. Main rows marked observed have an actual grow site and exact route from that execution. Check any missing main route through the corresponding entry point in a test. Keep the evidence directory local. A recorded session does not enumerate every possible execution.
+
+For a finite tag dispatcher, each correlated production call site needs its own live evidence of the expected tag and whole route. When two calls grow the same route, assert all intended leaves with `Find` and check their metadata and resulting state. `HasRoute` can stop at the first matching leaf. Keep tags in private read-only arrays, pass constants at event creation sites, and leave the indexed argument unchanged through the dispatcher.
 
 The inventory approximates Go control flow. A gap at an indirect or interface call from main means the same tree may travel through a receiver or closure. Split multiple Grow calls onto separate lines so the report can distinguish their evidence. It can include infeasible paths and miss callbacks through interfaces,
 reflection, stored functions or an external engine. Handles passed through fields or a delayed `Fork` can produce

@@ -106,6 +106,14 @@ func (g *graph) parse(imp types.Importer, dir, path string, names []string, main
 		return errors.NewErr("RoutesTypesFailed", err)
 	}
 	domains := findTagDomains(info, files)
+	var production []*ast.File
+	for i, f := range files {
+		if !strings.HasSuffix(names[i], "_test.go") {
+			production = append(production, f)
+		}
+	}
+	callables := findCallableValues(info, production)
+	testCallables := findCallableValues(info, files)
 	for i, f := range files {
 		test := strings.HasSuffix(names[i], "_test.go")
 		for _, decl := range f.Decls {
@@ -119,12 +127,16 @@ func (g *graph) parse(imp types.Importer, dir, path string, names []string, main
 			}
 			id, name := identity(obj)
 			root := fn.Recv == nil && (main && name == "main" || test && isTest(obj))
-			node := &function{name: name, test: test, site: g.site(fn.Pos()), root: root, signature: canonicalSignature(obj.Signature())}
+			node := &function{name: name, test: test, site: g.site(fn.Pos()), root: root, signature: canonicalSignature(obj.Signature()), params: parameterIndex(obj.Signature())}
 			if fn.Recv != nil {
 				node.method = fn.Name.Name
 			}
 			g.funcs[id] = node
-			g.scan(info, domains, node, fn.Body)
+			if test {
+				g.scan(info, domains, testCallables, node, fn.Body)
+			} else {
+				g.scan(info, domains, callables, node, fn.Body)
+			}
 		}
 	}
 	return nil

@@ -42,9 +42,20 @@ type Counts struct {
 // checked at the grow site. It does not claim that every caller path was run.
 type TagDomain struct {
 	location
-	Tags    []string `json:"tags"`
-	Checked []string `json:"checked"`
+	Tags    []string      `json:"tags"`
+	Checked []string      `json:"checked"`
+	Callers []correlation `json:"callers,omitempty"`
 }
+type correlation struct {
+	Caller  location `json:"caller"`
+	Tag     string   `json:"tag"`
+	Checked bool     `json:"checked"`
+}
+type callerTag struct {
+	site, caller location
+	tag          string
+}
+
 type Report struct {
 	Routes     []Route     `json:"routes"`
 	Gaps       []Gap       `json:"gaps"`
@@ -90,6 +101,7 @@ func (in *inventory) compare(dir string, events []evidence.Event) Report {
 	status := map[outcome]string{}
 	observed := map[location]bool{}
 	checkedTags := map[location]map[string]bool{}
+	checkedCallers := map[callerTag]bool{}
 	for _, event := range events {
 		site := relative(dir, event.File, event.Line)
 		key := outcome{site, event.Route}
@@ -100,6 +112,9 @@ func (in *inventory) compare(dir string, events []evidence.Event) Report {
 			}
 			tag := event.Route[strings.LastIndex(event.Route, ".")+1:]
 			checkedTags[site][tag] = true
+			if event.CallerFile != "" {
+				checkedCallers[callerTag{site, relative(dir, event.CallerFile, event.CallerLine), tag}] = true
+			}
 		} else if status[key] == "" {
 			status[key] = ran
 		}
@@ -144,8 +159,19 @@ func (in *inventory) compare(dir string, events []evidence.Event) Report {
 				r.Gaps = append(r.Gaps, Gap{site, "finite event tag has no checked route: " + tag})
 			}
 		}
+		if edges := in.correlated[site]; len(edges) > 0 {
+			for _, edge := range edges {
+				edge.Checked = checkedCallers[callerTag{site, edge.Caller, edge.Tag}]
+				domain.Callers = append(domain.Callers, edge)
+				if !edge.Checked {
+					r.Gaps = append(r.Gaps, Gap{edge.Caller, "finite event caller has no checked route: " + edge.Tag})
+				}
+			}
+			slices.SortFunc(domain.Callers, func(a, b correlation) int { return cmp.Or(compareSite(a.Caller, b.Caller), cmp.Compare(a.Tag, b.Tag)) })
+		} else {
+			r.Gaps = append(r.Gaps, Gap{site, "finite event tags known; caller-to-tag paths require runtime evidence"})
+		}
 		r.TagDomains = append(r.TagDomains, domain)
-		r.Gaps = append(r.Gaps, Gap{site, "finite event tags known; caller-to-tag paths require runtime evidence"})
 	}
 	slices.SortFunc(r.TagDomains, func(a, b TagDomain) int { return compareSite(a.location, b.location) })
 
@@ -184,7 +210,17 @@ func (r Report) text() string {
 		b.WriteByte('\n')
 	}
 	for _, domain := range r.TagDomains {
-		fmt.Fprintf(&b, "tags  %s:%d  %d/%d checked\n", domain.File, domain.Line, len(domain.Checked), len(domain.Tags))
+		fmt.Fprintf(&b, "tags  %s:%d  %d/%d checked", domain.File, domain.Line, len(domain.Checked), len(domain.Tags))
+		if len(domain.Callers) > 0 {
+			n := 0
+			for _, c := range domain.Callers {
+				if c.Checked {
+					n++
+				}
+			}
+			fmt.Fprintf(&b, "; %d/%d correlated source calls checked", n, len(domain.Callers))
+		}
+		b.WriteByte('\n')
 	}
 	for _, gap := range r.Gaps {
 		fmt.Fprintf(&b, "gap  %s:%d  %s\n", gap.File, gap.Line, gap.Reason)

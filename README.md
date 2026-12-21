@@ -126,7 +126,7 @@ Checking `release.Released` in a separate test only covers the direct call. The 
 checks every discovered route from tests and `main`.
 
 A **checked** route has a successful exact `HasRoute`, `Find` or `Only` query from a test file on a live leaf.
-Verify the answer, metadata and state in the test. The inventory follows direct calls in the active build.
+Verify the answer, metadata and state in the test. The inventory follows direct calls and finite function values in the active build. For a finite tag dispatcher, the report also checks each correlated source call against exact live caller evidence.
 Dynamic dispatch, carried handles and recursion can leave gaps or produce extra candidate paths. Review the
 observed routes too. See [AI_GUIDE.md](AI_GUIDE.md#check-every-event-route-from-tests-and-main) for the limits.
 
